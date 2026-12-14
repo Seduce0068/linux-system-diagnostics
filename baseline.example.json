@@ -1,0 +1,7 @@
+{
+  "interface": "eth0",
+  "gateway_ip": "192.0.2.1",
+  "local_ip": "192.0.2.10",
+  "mtu": 1500,
+  "cpu_cores": 4
+}

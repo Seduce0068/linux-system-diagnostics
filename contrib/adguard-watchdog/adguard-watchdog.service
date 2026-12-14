@@ -1,0 +1,17 @@
+[Unit]
+Description=AdGuard CLI transparent proxy watchdog
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/adguard-watchdog.sh
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=-/etc/default/adguard-watchdog
+Nice=10
+IOSchedulingClass=idle
+# adguard-cli may take up to 90s to stop (stop-sigterm timeout).
+TimeoutStartSec=150
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+UMask=0077
