@@ -22,7 +22,7 @@
 | TC-12 | Health 分類 | プロキシ TCP のみ失敗 | `degraded` |
 | TC-13 | Health 分類 | 直接 TCP のみ失敗 | `degraded` |
 | TC-14 | Health 分類 | 測定失敗 | `unknown`（`down` と区別） |
-| TC-15 | Health 分類 | interface 不在 | `unknown` / `interface_present=false` |
+| TC-15 | Health 分類 | interface 不在 | `down` / `interface-missing` |
 | TC-16 | 引数検証 | interval が 0 または非数値 | エラー |
 | TC-17 | 引数検証 | 存在しない interface | 起動時にエラー |
 | TC-18 | コマンド実行 | タイムアウト | 期限で打ち切り Err |
