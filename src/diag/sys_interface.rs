@@ -26,9 +26,13 @@ impl SystemInterface for RealSystem {
         Ok(paths)
     }
     fn run_command(&self, program: &str, args: &[&str]) -> Result<String, DiagnosticError> {
-        let output = Command::new(program).args(args).output().map_err(|e| {
-            DiagnosticError::DiagnosticFailed(format!("Command '{}' failed: {}", program, e))
-        })?;
+        let output = Command::new(program)
+            .env("LC_ALL", "C")
+            .args(args)
+            .output()
+            .map_err(|e| {
+                DiagnosticError::DiagnosticFailed(format!("Command '{}' failed: {}", program, e))
+            })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
