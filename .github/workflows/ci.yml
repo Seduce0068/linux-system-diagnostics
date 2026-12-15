@@ -18,6 +18,6 @@ permissions:
 
 jobs:
   gates:
-    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@v1
+    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@9be8bfed02b5ade14b7bb10718da4fd84c06b1de # v1
   secret-scan:
-    uses: Seduce0068/workflows/.github/workflows/secret-gates.yml@v1
+    uses: Seduce0068/workflows/.github/workflows/secret-gates.yml@9be8bfed02b5ade14b7bb10718da4fd84c06b1de # v1
