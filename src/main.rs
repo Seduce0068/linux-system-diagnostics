@@ -105,7 +105,15 @@ fn main() -> Result<()> {
                     }
                 }
             }
-            fs::write(path, serde_json::to_string_pretty(&snapshot)?)?;
+            let text = serde_json::to_string_pretty(&snapshot)?;
+            let tmp_path = path.with_extension("tmp");
+            std::fs::write(&tmp_path, &text)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+            }
+            std::fs::rename(&tmp_path, path)?;
             println!("Snapshot saved.");
         }
         Commands::Compare { baseline } => {

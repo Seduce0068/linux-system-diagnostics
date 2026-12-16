@@ -410,6 +410,11 @@ fn write_event(cfg: &WatchConfig, record: &EventRecord<'_>) -> std::io::Result<(
     if let Some(parent) = cfg.out.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
         }
     }
 
@@ -425,10 +430,14 @@ fn write_event(cfg: &WatchConfig, record: &EventRecord<'_>) -> std::io::Result<(
         "evidence": record.evidence,
     });
 
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&cfg.out)?;
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&cfg.out)?;
     writeln!(file, "{}", serde_json::to_string(&payload)?)?;
     file.flush()
 }
@@ -450,6 +459,11 @@ fn write_heartbeat(
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
         }
     }
 
@@ -467,11 +481,14 @@ fn write_heartbeat(
     // 見ることはない。
     let tmp = path.with_extension(format!("heartbeat.tmp.{}", std::process::id()));
     {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&tmp)?;
+        let mut opts = OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
         writeln!(file, "{}", serde_json::to_string(&record)?)?;
         file.flush()?;
     }
