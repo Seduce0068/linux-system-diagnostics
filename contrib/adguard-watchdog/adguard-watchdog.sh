@@ -59,6 +59,17 @@ parse_args() {
     done
 }
 
+validate_bool() {
+    local name=$1 value=$2
+    case $value in
+        0|1) ;;
+        *)
+            printf 'error: %s must be 0 or 1 (got: %s)\n' "$name" "$value" >&2
+            exit 2
+            ;;
+    esac
+}
+
 validate_config() {
     [[ -n $SERVICE ]] || SERVICE=adguard-cli
     [[ -n $CHAIN ]] || CHAIN=AGCLI
@@ -75,9 +86,9 @@ validate_config() {
     [[ $CONFIRM_DELAY =~ ^[0-9]+$ ]] || CONFIRM_DELAY=2
     [[ $POST_RESTART_DELAY =~ ^[0-9]+$ ]] || POST_RESTART_DELAY=2
 
-    [[ $DRY_RUN == 0 || $DRY_RUN == 1 ]] || DRY_RUN=0
-    [[ $VERBOSE == 0 || $VERBOSE == 1 ]] || VERBOSE=0
-    [[ $ALLOW_NONROOT == 0 || $ALLOW_NONROOT == 1 ]] || ALLOW_NONROOT=0
+    validate_bool DRY_RUN "$DRY_RUN"
+    validate_bool VERBOSE "$VERBOSE"
+    validate_bool ALLOW_NONROOT "$ALLOW_NONROOT"
 }
 
 detect_ports() {
