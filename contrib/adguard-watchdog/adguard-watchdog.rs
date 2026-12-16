@@ -3,9 +3,12 @@
 
 use std::env;
 use std::fs;
-use std::process::Command;
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const FLOCK_CONTENTION_CODE: i32 = 200;
 
 #[derive(Clone)]
 struct Config {
@@ -22,6 +25,59 @@ struct Config {
     allow_nonroot: bool,
 }
 
+struct LockGuard {
+    child: Child,
+}
+
+impl LockGuard {
+    fn acquire(lock_file: &str) -> Result<Option<Self>, String> {
+        let mut child = Command::new("flock")
+            .args([
+                "-n",
+                "-E",
+                &FLOCK_CONTENTION_CODE.to_string(),
+                lock_file,
+                "sh",
+                "-c",
+                "printf 'locked\\n'; IFS= read -r _ || true",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to spawn flock: {}", e))?;
+
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "flock stdout unavailable".to_string())?;
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let bytes = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("failed to read flock handshake: {}", e))?;
+
+        if bytes > 0 && line.trim() == "locked" {
+            return Ok(Some(Self { child }));
+        }
+
+        let status = child
+            .wait()
+            .map_err(|e| format!("failed to wait on flock: {}", e))?;
+        if status.code() == Some(FLOCK_CONTENTION_CODE) {
+            return Ok(None);
+        }
+        Err(format!("flock failed with status: {}", status))
+    }
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+
 fn env_or(key: &str, default: &str) -> String {
     match env::var(key) {
         Ok(v) if !v.is_empty() => v,
@@ -31,6 +87,15 @@ fn env_or(key: &str, default: &str) -> String {
 
 fn parse_u64_or(s: &str, default: u64) -> u64 {
     s.trim().parse::<u64>().unwrap_or(default)
+}
+
+fn parse_bool_env(name: &str, default: &str) -> Result<bool, String> {
+    let value = env_or(name, default);
+    match value.as_str() {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(format!("error: {} must be 0 or 1 (got: {})", name, value)),
+    }
 }
 
 fn log(msg: &str) {
@@ -67,7 +132,7 @@ fn parse_args(args: &[String], cfg: &mut Config) {
 }
 
 fn usage() {
-    eprintln!("Usage: adguard-watchdog.sh [--dry-run] [--verbose]");
+    eprintln!("Usage: adguard-watchdog.rs [--dry-run] [--verbose]");
     eprintln!();
     eprintln!("  --dry-run  Log decisions but do not restart adguard-cli.");
     eprintln!("  --verbose  Log every queue sample, not only violations.");
@@ -78,27 +143,39 @@ fn usage() {
     eprintln!("  DRY_RUN, VERBOSE");
 }
 
-fn validate_config(cfg: &mut Config) {
+fn validate_config(cfg: &mut Config) -> Result<(), String> {
     if cfg.service.is_empty() {
         cfg.service = "adguard-cli".to_string();
     }
+    if cfg.service.starts_with('-') {
+        return Err(format!(
+            "error: SERVICE must not start with '-': {}",
+            cfg.service
+        ));
+    }
     if cfg.chain.is_empty() {
         cfg.chain = "AGCLI".to_string();
+    }
+    if cfg.chain.starts_with('-') {
+        return Err(format!(
+            "error: CHAIN must not start with '-': {}",
+            cfg.chain
+        ));
     }
     if cfg.state_dir.is_empty() {
         cfg.state_dir = "/run".to_string();
     }
 
     if cfg.queue_threshold_pct == 0 || cfg.queue_threshold_pct > 100 {
-        // re-parse from env default handling: keep 75 if invalid range
         cfg.queue_threshold_pct = 75;
     }
     if cfg.close_wait_threshold == 0 {
         cfg.close_wait_threshold = 100;
     }
+    Ok(())
 }
 
-fn load_config() -> Config {
+fn load_config() -> Result<Config, String> {
     let service = env_or("SERVICE", "adguard-cli");
     let chain = env_or("CHAIN", "AGCLI");
     let queue_threshold_pct = {
@@ -123,9 +200,9 @@ fn load_config() -> Config {
     let confirm_delay = parse_u64_or(&env_or("CONFIRM_DELAY", "2"), 2);
     let post_restart_delay = parse_u64_or(&env_or("POST_RESTART_DELAY", "2"), 2);
     let state_dir = env_or("STATE_DIR", "/run");
-    let dry_run = env_or("DRY_RUN", "0") == "1";
-    let verbose = env_or("VERBOSE", "0") == "1";
-    let allow_nonroot = env_or("ALLOW_NONROOT", "0") == "1";
+    let dry_run = parse_bool_env("DRY_RUN", "0")?;
+    let verbose = parse_bool_env("VERBOSE", "0")?;
+    let allow_nonroot = parse_bool_env("ALLOW_NONROOT", "0")?;
 
     let mut cfg = Config {
         service,
@@ -140,29 +217,33 @@ fn load_config() -> Config {
         verbose,
         allow_nonroot,
     };
-    validate_config(&mut cfg);
-
-    // CLI env DRY_RUN/VERBOSE may be overridden by args later; args handled in main.
-    if env_or("DRY_RUN", "0") != "0" && env_or("DRY_RUN", "0") != "1" {
-        cfg.dry_run = false;
-    }
-    if env_or("VERBOSE", "0") != "0" && env_or("VERBOSE", "0") != "1" {
-        cfg.verbose = false;
-    }
-    cfg
+    validate_config(&mut cfg)?;
+    Ok(cfg)
 }
 
-fn euid() -> u32 {
-    if let Ok(o) = Command::new("id").arg("-u").output() {
-        if o.status.success() {
-            if let Ok(s) = String::from_utf8(o.stdout) {
-                if let Ok(n) = s.trim().parse::<u32>() {
-                    return n;
+/// Effective UID (fail-closed: returns None if undetermined so root checks never fail open).
+fn euid() -> Option<u32> {
+    if let Ok(status) = fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("Uid:") {
+                if let Some(euid_str) = rest.split_whitespace().nth(1) {
+                    if let Ok(n) = euid_str.parse::<u32>() {
+                        return Some(n);
+                    }
                 }
             }
         }
     }
-    0
+    if let Ok(o) = Command::new("id").arg("-u").output() {
+        if o.status.success() {
+            if let Ok(s) = String::from_utf8(o.stdout) {
+                if let Ok(n) = s.trim().parse::<u32>() {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn detect_ports(chain: &str) -> Result<Vec<u32>, ()> {
@@ -310,7 +391,7 @@ fn restart_service(ports: &[u32], cfg: &Config) {
     let _ = fs::write(&stamp_file, now_epoch().to_string());
 
     let status = Command::new("systemctl")
-        .args(["restart", &cfg.service])
+        .args(["restart", "--", &cfg.service])
         .status();
     match status {
         Ok(s) if s.success() => {
@@ -349,43 +430,45 @@ fn restart_service(ports: &[u32], cfg: &Config) {
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
-    let mut cfg = load_config();
+    let mut cfg = match load_config() {
+        Ok(c) => c,
+        Err(msg) => {
+            eprintln!("{}", msg);
+            std::process::exit(2);
+        }
+    };
     parse_args(&args, &mut cfg);
 
-    if cfg.dry_run {
-        // DRY_RUN env could have been 1; args may also set. Already merged in load_config? Ensure args override:
-    }
-    // Apply DRY_RUN/VERBOSE from env already; --dry-run/--verbose set true only, never false.
-
-    if euid() != 0 && !cfg.allow_nonroot {
+    if euid() != Some(0) && !cfg.allow_nonroot {
         log("must be run as root (or set ALLOW_NONROOT=1 for tests)");
         std::process::exit(1);
     }
 
-    let _ = fs::create_dir_all(&cfg.state_dir);
+    if let Err(e) = fs::create_dir_all(&cfg.state_dir) {
+        log(&format!(
+            "failed to create state dir {}: {}",
+            cfg.state_dir, e
+        ));
+        std::process::exit(1);
+    }
     let lock_file = format!("{}/adguard-watchdog.lock", cfg.state_dir);
     let stamp_file = format!("{}/adguard-watchdog.last-restart", cfg.state_dir);
 
-    // best-effort lock via external flock
-    if let Ok(status) = Command::new("flock")
-        .arg("-n")
-        .arg(&lock_file)
-        .arg("true")
-        .status()
-    {
-        if !status.success() {
+    let _lock = match LockGuard::acquire(&lock_file) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => {
             log("another instance is running");
             std::process::exit(0);
         }
-    }
-    let _ = fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .open(&lock_file);
+        Err(err) => {
+            log(&format!("failed to acquire lock {}: {}", lock_file, err));
+            std::process::exit(1);
+        }
+    };
 
     // systemctl is-active check
     let active = Command::new("systemctl")
-        .args(["is-active", "--quiet", &cfg.service])
+        .args(["is-active", "--quiet", "--", &cfg.service])
         .status();
     match active {
         Ok(s) if s.success() => {}
@@ -442,5 +525,4 @@ fn main() {
     }
 
     restart_service(&ports, &cfg);
-    std::process::exit(0);
 }

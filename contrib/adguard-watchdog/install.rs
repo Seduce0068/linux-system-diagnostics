@@ -2,15 +2,20 @@
 #![forbid(unsafe_code)]
 
 use std::env;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
     if !is_root() {
-        eprintln!("run as root: sudo {}", env::args().next().unwrap_or_else(|| "install.rs".to_string()));
+        eprintln!(
+            "run as root: sudo {}",
+            env::args()
+                .next()
+                .unwrap_or_else(|| "install.rs".to_string())
+        );
         std::process::exit(1);
     }
 
@@ -23,9 +28,11 @@ fn main() {
 
     let src = src_dir();
 
-    if let Err(e) = fs::create_dir_all("/usr/local/sbin") {
-        eprintln!("failed to create /usr/local/sbin: {}", e);
-        std::process::exit(1);
+    for dir in ["/usr/local/sbin", "/etc/systemd/system", "/etc/default"] {
+        if let Err(e) = fs::create_dir_all(dir) {
+            eprintln!("failed to create {}: {}", dir, e);
+            std::process::exit(1);
+        }
     }
     if let Err(e) = set_mode(Path::new("/usr/local/sbin"), 0o755) {
         eprintln!("failed to chmod /usr/local/sbin: {}", e);
@@ -33,38 +40,50 @@ fn main() {
     }
 
     let pairs: [(&str, &str, u32); 3] = [
-        ("adguard-watchdog.sh", "/usr/local/sbin/adguard-watchdog.sh", 0o755),
-        ("adguard-watchdog.service", "/etc/systemd/system/adguard-watchdog.service", 0o644),
-        ("adguard-watchdog.timer", "/etc/systemd/system/adguard-watchdog.timer", 0o644),
+        (
+            "adguard-watchdog.sh",
+            "/usr/local/sbin/adguard-watchdog.sh",
+            0o755,
+        ),
+        (
+            "adguard-watchdog.service",
+            "/etc/systemd/system/adguard-watchdog.service",
+            0o644,
+        ),
+        (
+            "adguard-watchdog.timer",
+            "/etc/systemd/system/adguard-watchdog.timer",
+            0o644,
+        ),
     ];
     for (name, dst, mode) in pairs {
         let src_path = src.join(name);
-        if let Err(e) = fs::copy(&src_path, dst) {
+        if let Err(e) = install_file(&src_path, Path::new(dst), mode) {
             eprintln!("failed to install {}: {}", dst, e);
-            std::process::exit(1);
-        }
-        if let Err(e) = set_mode(Path::new(dst), mode) {
-            eprintln!("failed to chmod {}: {}", dst, e);
             std::process::exit(1);
         }
     }
 
     let default_dst = Path::new("/etc/default/adguard-watchdog");
-    if !default_dst.exists() {
-        let src_path = src.join("adguard-watchdog.default");
-        if let Err(e) = fs::copy(&src_path, default_dst) {
-            eprintln!("failed to install {}: {}", default_dst.display(), e);
-            std::process::exit(1);
+    match fs::symlink_metadata(default_dst) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                eprintln!("refusing to keep symlink at {}", default_dst.display());
+                std::process::exit(1);
+            }
         }
-        if let Err(e) = set_mode(default_dst, 0o644) {
-            eprintln!("failed to chmod {}: {}", default_dst.display(), e);
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let src_path = src.join("adguard-watchdog.default");
+            if let Err(e) = install_file(&src_path, default_dst, 0o644) {
+                eprintln!("failed to install {}: {}", default_dst.display(), e);
+                std::process::exit(1);
+            }
+        }
+        Err(e) => {
+            eprintln!("failed to inspect {}: {}", default_dst.display(), e);
             std::process::exit(1);
         }
     }
-
-    // Ensure parent dirs exist for unit files / default (best effort).
-    let _ = fs::create_dir_all("/etc/systemd/system");
-    let _ = fs::create_dir_all("/etc/default");
 
     if !run_systemctl(&["daemon-reload"]) {
         eprintln!("systemctl daemon-reload failed");
@@ -79,23 +98,63 @@ fn main() {
         std::process::exit(1);
     }
 
-    let status = Command::new("systemctl")
-        .args(["list-timers", "adguard-watchdog.timer", "--no-pager"])
-        .status();
-    if let Err(e) = status {
-        eprintln!("systemctl list-timers failed: {}", e);
+    if !run_systemctl(&["list-timers", "adguard-watchdog.timer", "--no-pager"]) {
+        eprintln!("systemctl list-timers failed");
         std::process::exit(1);
     }
 
     println!("\ninstalled. logs: journalctl -u adguard-watchdog.service -f");
 }
 
+fn install_file(src: &Path, dst: &Path, mode: u32) -> io::Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(dst) {
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("refusing to overwrite symlink: {}", dst.display()),
+            ));
+        }
+    }
+
+    let parent = dst.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "destination has no parent dir")
+    })?;
+    let file_name = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid file name"))?;
+
+    let tmp_path = parent.join(format!(".{}.tmp.{}", file_name, std::process::id()));
+    let mut reader = fs::File::open(src)?;
+    let mut writer = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp_path)?;
+
+    let copy_res = io::copy(&mut reader, &mut writer)
+        .and_then(|_| writer.sync_all())
+        .and_then(|_| set_mode(&tmp_path, mode));
+
+    drop(writer);
+    if let Err(e) = copy_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, dst) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
 fn is_root() -> bool {
     if let Ok(s) = fs::read_to_string("/proc/self/status") {
         for line in s.lines() {
             if let Some(rest) = line.strip_prefix("Uid:") {
-                if let Some(first) = rest.split_whitespace().next() {
-                    return first == "0";
+                if let Some(euid) = rest.split_whitespace().nth(1) {
+                    return euid == "0";
                 }
             }
         }
@@ -103,6 +162,8 @@ fn is_root() -> bool {
     Command::new("id")
         .arg("-u")
         .output()
+        .ok()
+        .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
         .unwrap_or(false)
 }
@@ -149,7 +210,10 @@ fn src_dir() -> PathBuf {
             return c.clone();
         }
     }
-    candidates.into_iter().next().unwrap_or_else(|| PathBuf::from("."))
+    candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
