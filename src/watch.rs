@@ -430,6 +430,15 @@ fn write_event(cfg: &WatchConfig, record: &EventRecord<'_>) -> std::io::Result<(
         "evidence": record.evidence,
     });
 
+    if let Ok(meta) = fs::symlink_metadata(&cfg.out) {
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing to append to symlink: {}", cfg.out.display()),
+            ));
+        }
+    }
+
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
     #[cfg(unix)]
@@ -477,21 +486,48 @@ fn write_heartbeat(
         "last_event_epoch": last_event_epoch,
     });
 
-    // 同一ディレクトリ内の rename は atomic。読み手が空ファイルを
-    // 見ることはない。
-    let tmp = path.with_extension(format!("heartbeat.tmp.{}", std::process::id()));
-    {
+    // 同一ディレクトリ内の rename は atomic。create_new + 一意な一時名で
+    // 事前配置されたシンボリックリンクを踏まない。
+    let mut opened = None;
+    for attempt in 0..16u32 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let candidate = path.with_extension(format!(
+            "heartbeat.tmp.{}.{nanos}.{attempt}",
+            std::process::id()
+        ));
         let mut opts = OpenOptions::new();
-        opts.create(true).write(true).truncate(true);
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let mut file = opts.open(&tmp)?;
-        writeln!(file, "{}", serde_json::to_string(&record)?)?;
-        file.flush()?;
+        match opts.open(&candidate) {
+            Ok(file) => {
+                opened = Some((candidate, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
     }
+    let (tmp, mut file) = opened.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not create unique heartbeat temporary file",
+        )
+    })?;
+    if let Err(err) =
+        writeln!(file, "{}", serde_json::to_string(&record)?).and_then(|()| file.flush())
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    drop(file);
     if let Err(err) = fs::rename(&tmp, &path) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
@@ -1301,6 +1337,43 @@ mod tests {
         assert_eq!(value["cycle"], json!(7));
         assert_eq!(value["duration_ms"], json!(42));
         assert_eq!(value["last_event_epoch"], json!(1_699_999_999_u64));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_write_event_rejects_symlink() {
+        let dir =
+            std::env::temp_dir().join(format!("system-diag-symlink-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("real.jsonl");
+        std::fs::write(&target, b"keep").unwrap();
+        let link = dir.join("watch.jsonl");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let cfg = WatchConfig {
+            interface: "lo".to_string(),
+            interval: Duration::from_secs(5),
+            out: link,
+            once: true,
+            quiet: true,
+        };
+        let snap = snapshot(true, Some("192.0.2.1"), true, true, true, true, true);
+        let rec = EventRecord {
+            event: "once",
+            epoch: 1_700_000_000,
+            offset_seconds: 0,
+            health: Health::Ok,
+            reason: "ok",
+            snapshot: &snap,
+            evidence: &[],
+            duration_ms: 1,
+        };
+        let err = write_event(&cfg, &rec).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
