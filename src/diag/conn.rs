@@ -3,7 +3,7 @@ use crate::diag::{
 };
 use serde_json::Value;
 use std::collections::HashMap;
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 pub struct ActiveConnectionDiagnostic<S: SystemInterface> {
     pub sys: S,
@@ -85,12 +85,13 @@ fn calculate_conn_diag(
 }
 
 fn hex_to_ip(hex_ip: &str) -> String {
-    if hex_ip.len() == 8 {
-        let bytes = (0..4)
-            .map(|i| u8::from_str_radix(&hex_ip[i * 2..i * 2 + 2], 16).unwrap_or(0))
-            .collect::<Vec<u8>>();
-        format!("{}.{}.{}.{}", bytes[3], bytes[2], bytes[1], bytes[0])
-    } else if hex_ip.len() == 32 {
+    if hex_ip.len() == 8 && hex_ip.is_ascii() {
+        if let Ok(val) = u32::from_str_radix(hex_ip, 16) {
+            Ipv4Addr::from(val.to_ne_bytes()).to_string()
+        } else {
+            "不明".to_string()
+        }
+    } else if hex_ip.len() == 32 && hex_ip.is_ascii() {
         if let Some(ipv6) = parse_ipv6_hex(hex_ip) {
             ipv6.to_string()
         } else {
@@ -102,7 +103,7 @@ fn hex_to_ip(hex_ip: &str) -> String {
 }
 
 fn parse_ipv6_hex(hex: &str) -> Option<Ipv6Addr> {
-    if hex.len() != 32 {
+    if hex.len() != 32 || !hex.is_ascii() {
         return None;
     }
     let mut segments = [0u16; 8];
@@ -110,19 +111,10 @@ fn parse_ipv6_hex(hex: &str) -> Option<Ipv6Addr> {
         let part_hex = &hex[i * 8..(i + 1) * 8];
         let val = u32::from_str_radix(part_hex, 16).ok()?;
         let bytes = val.to_ne_bytes();
-        segments[i * 2] = u16::from_be_bytes([bytes[1], bytes[0]]);
-        segments[i * 2 + 1] = u16::from_be_bytes([bytes[3], bytes[2]]);
+        segments[i * 2] = u16::from_be_bytes([bytes[0], bytes[1]]);
+        segments[i * 2 + 1] = u16::from_be_bytes([bytes[2], bytes[3]]);
     }
-    Some(Ipv6Addr::new(
-        segments[0],
-        segments[1],
-        segments[2],
-        segments[3],
-        segments[4],
-        segments[5],
-        segments[6],
-        segments[7],
-    ))
+    Some(Ipv6Addr::from(segments))
 }
 
 #[cfg(test)]
@@ -136,5 +128,28 @@ mod tests {
         assert!(result.is_ok());
         let data = result.unwrap();
         assert!(data.readable.contains("1本"));
+        assert!(data.readable.contains("127.0.0.1"));
+    }
+
+    #[test]
+    fn test_hex_to_ip_ipv6_and_invalid_inputs() {
+        // /proc/net/tcp6 encodes four host-endian u32 words.
+        #[cfg(target_endian = "little")]
+        {
+            assert_eq!(hex_to_ip("00000000000000000000000001000000"), "::1");
+            assert_eq!(
+                hex_to_ip("B80D01200000A3852E8A000034737003"),
+                "2001:db8:85a3::8a2e:370:7334"
+            );
+        }
+        // Invalid hex must not silently turn into 0.0.0.0.
+        assert_eq!(hex_to_ip("ZZZZZZZZ"), "不明");
+        assert_eq!(
+            hex_to_ip("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"),
+            "IPv6(不正形式)"
+        );
+        // Non-ASCII strings whose byte lengths match 8 or 32 must not panic.
+        assert_eq!(hex_to_ip("ああaa"), "不明");
+        assert_eq!(hex_to_ip("ああああああああああaa"), "不明");
     }
 }

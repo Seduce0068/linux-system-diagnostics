@@ -43,8 +43,9 @@ fn calculate_cpu_vuln_diag(
 
     for vuln in keys {
         let text = vuln_map.get(vuln).unwrap();
-        let short_text = if text.len() > 25 {
-            format!("{}...", &text[0..22])
+        let short_text = if text.chars().count() > 25 {
+            let prefix: String = text.chars().take(22).collect();
+            format!("{}...", prefix)
         } else {
             text.to_string()
         };
@@ -92,5 +93,17 @@ mod tests {
         let map = HashMap::new();
         let result = calculate_cpu_vuln_diag(map);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_calculate_cpu_vuln_diag_multibyte_truncation() {
+        let mut map = HashMap::new();
+        map.insert(
+            "spectre_v2".to_string(),
+            "緩和策: マルチバイト文字列を含む非常に長いステータス情報テスト".to_string(),
+        );
+        let result = calculate_cpu_vuln_diag(map);
+        assert!(result.is_ok());
+        assert!(result.unwrap().readable.contains("..."));
     }
 }

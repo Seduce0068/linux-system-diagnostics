@@ -40,17 +40,14 @@ impl<S: SystemInterface> Diagnostic for LocalGatewayPingDiagnostic<S> {
 }
 
 fn parse_gateway_ip(hex_ip: &str) -> Option<String> {
-    if hex_ip.len() == 8 && hex_ip != "00000000" {
-        let bytes = (0..4)
-            .map(|i| u8::from_str_radix(&hex_ip[i * 2..i * 2 + 2], 16).unwrap_or(0))
-            .collect::<Vec<u8>>();
-        Some(format!(
-            "{}.{}.{}.{}",
-            bytes[3], bytes[2], bytes[1], bytes[0]
-        ))
-    } else {
-        None
+    if hex_ip.len() != 8 || !hex_ip.is_ascii() {
+        return None;
     }
+    let val = u32::from_str_radix(hex_ip, 16).ok()?;
+    if val == 0 {
+        return None;
+    }
+    Some(std::net::Ipv4Addr::from(val.to_ne_bytes()).to_string())
 }
 
 fn calculate_net_diag(
@@ -133,5 +130,15 @@ mod tests {
         assert!(result.is_ok());
         let data = result.unwrap();
         assert!(data.readable.contains("100%"));
+    }
+
+    #[test]
+    fn test_parse_gateway_ip_boundaries() {
+        #[cfg(target_endian = "little")]
+        assert_eq!(parse_gateway_ip("0101A8C0").as_deref(), Some("192.168.1.1"));
+        assert_eq!(parse_gateway_ip("00000000"), None);
+        assert_eq!(parse_gateway_ip("ZZZZZZZZ"), None);
+        // 8-byte UTF-8 string must not panic on byte slicing.
+        assert_eq!(parse_gateway_ip("ああaa"), None);
     }
 }
