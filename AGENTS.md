@@ -13,7 +13,7 @@ generated:
 
 ## プロジェクト概要
 
-Linux のシステム診断とベースライン比較を行う Rust 製 CLI。CPU、メモリ、
+Linux のシステム診断とベースライン比較を行う Rust 製 CLI。CPU、
 ネットワーク、DNS、NTP などの状態を収集し、`baseline.json` と比較する。
 一部の診断は root 権限または `CAP_NET_RAW` を必要とする。
 
@@ -42,3 +42,4 @@ cargo test
 ```
 
 CI は `Seduce0068/workflows/rust-gates.yml@v1` に委譲している。
+secret-scan ワークフローは `secret-gates.yml@v1` へ委譲している。

@@ -19,11 +19,12 @@
   - `Result<DiagnosticData, DiagnosticError>` への型安全なエラー伝播。
 - **エラーハンドリング**: `thiserror` クレートを導入。`DiagnosticError` 列挙型により、IOエラーや診断処理の各失敗を型レベルで厳密に区別。
 - **クレート構成**: ライブラリクレート（`lib.rs`）とバイナリクレート（`main.rs`）を適切に分離し、モジュール重複コンパイルのアンチパターンを排除。
-- **CLI (clap)**: `run`, `save`, `compare` の各サブコマンドを提供。
+- **CLI (clap)**: `run`, `save`, `compare`, `watch` の各サブコマンドを提供（`watch` は `--interface` / `--interval` / `--out` / `--once` / `--quiet` を受け、リンク状態と疎通の変化を監視する）。
 - **`watch` モジュール**: リンク状態と疎通の変化を監視し、変化時の
   証跡（`ip` / `nmcli` / `journalctl` / sysfs の出力）を JSONL へ
   記録する。状態判定は純粋関数として実装し、単体テストで検証する。
 
 ## 4. セキュリティ
 
-- Raw Socket を利用する診断があるため、実行には `CAP_NET_RAW` 等の権限が必要となる場合がある。
+- 一部の診断は外部コマンド（ping 等）の実行を必要とし、環境によっては `CAP_NET_RAW` 等の権限が必要となる場合がある（raw socket の直接利用はしていない）。
+- `SystemInterface` によるファイルアクセス抽象化は dns / time の2診断には適用されておらず、直接のファイル読み取りや外部コマンド実行に依存する。

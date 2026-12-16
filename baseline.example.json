@@ -1,7 +1,122 @@
 {
-  "interface": "eth0",
-  "gateway_ip": "192.0.2.1",
-  "local_ip": "192.0.2.10",
-  "mtu": 1500,
-  "cpu_cores": 4
+  "active_connections": {
+    "established_count": 172,
+    "top_destinations": [
+      {
+        "count": 94,
+        "ip": "127.0.0.1"
+      },
+      {
+        "count": 7,
+        "ip": "6400:9bff::5514:6982"
+      },
+      {
+        "count": 4,
+        "ip": "a24:6100:5412:4ae2:34ca:2670:f2c4:cab1"
+      }
+    ]
+  },
+  "active_ssh_users": {
+    "active_users": 2,
+    "ssh_auth_failures": 0,
+    "ssh_auth_status": "ok"
+  },
+  "cpu_frequency": {
+    "cores": 12,
+    "frequency_ghz": {
+      "avg": 3.9486020000000006,
+      "max": 3.953047,
+      "min": 3.9339560000000002
+    },
+    "thermal_throttle_count": 0
+  },
+  "cpu_vulnerability": {
+    "vulnerabilities": [
+      {
+        "is_vulnerable": false,
+        "status": "Not affected",
+        "vulnerability": "l1tf"
+      },
+      {
+        "is_vulnerable": false,
+        "status": "Not affected",
+        "vulnerability": "mds"
+      },
+      {
+        "is_vulnerable": false,
+        "status": "Not affected",
+        "vulnerability": "meltdown"
+      },
+      {
+        "is_vulnerable": false,
+        "status": "Mitigation: usercopy/swapgs barriers and __user pointer sanitization",
+        "vulnerability": "spectre_v1"
+      },
+      {
+        "is_vulnerable": false,
+        "status": "Mitigation: Retpolines; IBPB: conditional; STIBP: always-on; RSB filling; PBRSB-eIBRS: Not affected; BHI: Not affected",
+        "vulnerability": "spectre_v2"
+      }
+    ]
+  },
+  "dns_latency": {
+    "dns_servers": [
+      "127.0.0.53"
+    ],
+    "latencies": [
+      {
+        "domain": "cloudflare.com",
+        "latency_ms": 46.382957000000005
+      },
+      {
+        "domain": "google.com",
+        "latency_ms": 110.603621
+      },
+      {
+        "domain": "yahoo.co.jp",
+        "latency_ms": 114.341996
+      }
+    ]
+  },
+  "lan_driver": {
+    "blacklist_r8169_active": false,
+    "interfaces": [
+      {
+        "driver": "r8168",
+        "issue_detected": true,
+        "name": "enp4s0",
+        "pci_id": "10EC:8168",
+        "recommendation": "不具合報告が多い Realtek 独自ドライバ r8168 が使用されています。標準の r8169 ドライバへの移行（r8168-dkmsパッケージの削除や設定解除）を強く推奨します。"
+      }
+    ]
+  },
+  "local_gateway_ping": {
+    "gateway": "192.0.2.1",
+    "interface": "enp4s0",
+    "packet_loss": "0%",
+    "rtt_ms": {
+      "avg": 1.128,
+      "max": 1.514,
+      "mdev": 0.372,
+      "min": 0.625
+    }
+  },
+  "network_mtu": {
+    "interface": "enp4s0",
+    "optimal_mtu": 1280
+  },
+  "ntp_time_sync": {
+    "available": true,
+    "ntp_active": true,
+    "synchronized": true
+  },
+  "system_uptime_load": {
+    "cpu_cores": 12,
+    "load_avg": {
+      "15min": 9.16,
+      "1min": 9.85,
+      "5min": 10.58
+    },
+    "uptime_seconds": 207719.81
+  }
 }
