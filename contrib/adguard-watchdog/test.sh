@@ -170,4 +170,15 @@ ss() {
 [[ ! -e $restarts ]] || fail "main transient should not restart"
 pass "main transient"
 
+# Invalid boolean config values must fail closed (exit 2), not coerce to 0:
+# DRY_RUN=yes silently becoming 0 would enable a real restart.
+for spec in "DRY_RUN=yes" "VERBOSE=maybe" "ALLOW_NONROOT=2"; do
+    set +e
+    ( eval "$spec"; validate_config ) 2>/dev/null
+    code=$?
+    set -e
+    [[ $code -eq 2 ]] || fail "validate_config accepted $spec (exit $code)"
+done
+pass "validate_config rejects invalid boolean values"
+
 printf 'all watchdog tests passed\n'
