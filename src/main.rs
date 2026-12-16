@@ -51,6 +51,44 @@ enum Commands {
     },
 }
 
+// INVARIANT: the temp file is created with create_new under an unpredictable
+// name so a pre-planted symlink at the temp path is never followed.
+fn create_unique_tmp(target: &std::path::Path) -> Result<(PathBuf, fs::File)> {
+    let parent = target.parent().filter(|p| !p.as_os_str().is_empty());
+    let stem = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "snapshot".to_string());
+    for attempt in 0..16u32 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!(".{stem}.tmp.{}.{nanos}.{attempt}", std::process::id());
+        let candidate = match parent {
+            Some(p) => p.join(&name),
+            None => PathBuf::from(&name),
+        };
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not create a unique temporary file",
+    )
+    .into())
+}
+
 fn print_diff(val1: &serde_json::Value, val2: &serde_json::Value, path: String) {
     if val1 == val2 {
         return;
@@ -106,14 +144,18 @@ fn main() -> Result<()> {
                 }
             }
             let text = serde_json::to_string_pretty(&snapshot)?;
-            let tmp_path = path.with_extension("tmp");
-            std::fs::write(&tmp_path, &text)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+            let (tmp_path, mut file) = create_unique_tmp(&path)?;
+            use std::io::Write;
+            let write_result = file.write_all(text.as_bytes()).and_then(|()| file.flush());
+            drop(file);
+            if let Err(e) = write_result {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(e.into());
             }
-            std::fs::rename(&tmp_path, path)?;
+            if let Err(e) = fs::rename(&tmp_path, &path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(e.into());
+            }
             println!("Snapshot saved.");
         }
         Commands::Compare { baseline } => {
