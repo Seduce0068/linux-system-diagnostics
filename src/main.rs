@@ -98,7 +98,7 @@ fn print_diff(val1: &serde_json::Value, val2: &serde_json::Value, path: String) 
             for key in map1
                 .keys()
                 .chain(map2.keys())
-                .collect::<std::collections::HashSet<_>>()
+                .collect::<std::collections::BTreeSet<_>>()
             {
                 let p = if path.is_empty() {
                     key.to_string()
