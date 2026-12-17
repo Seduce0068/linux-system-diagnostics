@@ -125,14 +125,15 @@ fn run_command_with_timeout(
 impl SystemInterface for RealSystem {
     fn read_to_string<P: AsRef<Path>>(&self, path: P) -> Result<String, DiagnosticError> {
         let path = path.as_ref();
-        let meta = std::fs::metadata(path).map_err(DiagnosticError::Io)?;
+        // Open first and inspect fd metadata to avoid metadata-before-open TOCTOU.
+        let file = std::fs::File::open(path).map_err(DiagnosticError::Io)?;
+        let meta = file.metadata().map_err(DiagnosticError::Io)?;
         if !meta.is_file() {
             return Err(DiagnosticError::Io(std::io::Error::new(
                 ErrorKind::InvalidInput,
                 format!("not a regular file: {}", path.display()),
             )));
         }
-        let file = std::fs::File::open(path).map_err(DiagnosticError::Io)?;
         let bytes = read_limited(file, MAX_READ_BYTES).map_err(DiagnosticError::Io)?;
         String::from_utf8(bytes)
             .map_err(|e| DiagnosticError::Io(std::io::Error::new(ErrorKind::InvalidData, e)))
