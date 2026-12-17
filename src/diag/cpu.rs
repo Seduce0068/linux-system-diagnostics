@@ -15,13 +15,16 @@ impl<S: SystemInterface> Diagnostic for CpuFrequencyDiagnostic<S> {
         let cpu_dir = "/sys/devices/system/cpu";
 
         let mut freq_data = Vec::new();
-        let mut total_throttle_count = 0;
+        let mut total_throttle_count: u64 = 0;
         let mut cores = 0;
 
         if let Ok(entries) = self.sys.read_dir(cpu_dir) {
             for path in entries {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if name.starts_with("cpu") && name[3..].chars().all(|c| c.is_ascii_digit()) {
+                if name.starts_with("cpu")
+                    && !name[3..].is_empty()
+                    && name[3..].chars().all(|c| c.is_ascii_digit())
+                {
                     cores += 1;
 
                     // frequency
@@ -36,7 +39,7 @@ impl<S: SystemInterface> Diagnostic for CpuFrequencyDiagnostic<S> {
                     let throttle_path = path.join("thermal_throttle/core_throttle_count");
                     if let Ok(content) = self.sys.read_to_string(throttle_path) {
                         if let Ok(count) = content.trim().parse::<u64>() {
-                            total_throttle_count += count;
+                            total_throttle_count = total_throttle_count.saturating_add(count);
                         }
                     }
                 }
@@ -170,6 +173,8 @@ mod tests {
         dirs.insert(
             "/sys/devices/system/cpu".to_string(),
             vec![
+                PathBuf::from("/sys/devices/system/cpu/cpu"),
+                PathBuf::from("/sys/devices/system/cpu/cpufreq"),
                 PathBuf::from("/sys/devices/system/cpu/cpu0"),
                 PathBuf::from("/sys/devices/system/cpu/cpu1"),
             ],
