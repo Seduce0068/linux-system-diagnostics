@@ -51,6 +51,29 @@ enum Commands {
     },
 }
 
+const MAX_BASELINE_BYTES: u64 = 10 * 1024 * 1024;
+
+fn read_bounded_regular_file(path: &std::path::Path, max_bytes: u64) -> Result<String> {
+    use anyhow::bail;
+    use std::io::Read;
+
+    let file = fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        bail!("baseline path is not a regular file: {}", path.display());
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        bail!(
+            "baseline file exceeds {} byte limit: {}",
+            max_bytes,
+            path.display()
+        );
+    }
+    Ok(String::from_utf8(buf)?)
+}
+
 // INVARIANT: the temp file is created with create_new under an unpredictable
 // name so a pre-planted symlink at the temp path is never followed.
 fn create_unique_tmp(target: &std::path::Path) -> Result<(PathBuf, fs::File)> {
@@ -159,7 +182,7 @@ fn main() -> Result<()> {
             println!("Snapshot saved.");
         }
         Commands::Compare { baseline } => {
-            let baseline_content = fs::read_to_string(baseline)?;
+            let baseline_content = read_bounded_regular_file(&baseline, MAX_BASELINE_BYTES)?;
             let baseline_json: serde_json::Value = serde_json::from_str(&baseline_content)?;
             let mut current = serde_json::Map::new();
             for d in diag::get_all_diagnostics() {
@@ -215,5 +238,29 @@ mod tests {
         assert!(parse_interval("x").is_err());
         assert_eq!(parse_interval("1").unwrap(), 1);
         assert_eq!(parse_interval("5").unwrap(), 5);
+    }
+
+    #[test]
+    fn read_bounded_regular_file_enforces_limit_and_regular_file() {
+        let dir = std::env::temp_dir().join(format!("sysdiag-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let ok_file = dir.join("ok.json");
+        std::fs::write(&ok_file, r#"{"a":1}"#).unwrap();
+        assert_eq!(
+            super::read_bounded_regular_file(&ok_file, 64).unwrap(),
+            r#"{"a":1}"#
+        );
+
+        let big_file = dir.join("big.json");
+        std::fs::write(&big_file, "x".repeat(128)).unwrap();
+        assert!(super::read_bounded_regular_file(&big_file, 64).is_err());
+
+        // Directory is not a regular file.
+        assert!(super::read_bounded_regular_file(&dir, 64).is_err());
+
+        let _ = std::fs::remove_file(&ok_file);
+        let _ = std::fs::remove_file(&big_file);
+        let _ = std::fs::remove_dir(&dir);
     }
 }
