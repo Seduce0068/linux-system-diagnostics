@@ -390,6 +390,42 @@ DHCP 失敗という同じ経過を示す。同時刻に NIC のエラー、PCIe
 - ルーター取扱説明書（メーカー公開 PDF。型番を汎化したため URL は記載しない）。
 - 回線事業者の公式お知らせ（日付・型番を汎化したため URL は記載しない）。
 
+### 5.6 cloudflared のトンネルポート横取り防止（2026-12-17）
+
+Cloudflare Tunnel を使うホストで、公開ホストへのアクセスが間欠的に
+タイムアウト・524 になる事象が発生した。ローカルオリジン
+（Caddy / DSH）は正常で、cloudflared の HA 接続も残っていたが、
+TCP/UDP 7844 の接続が `adguard-cli` に中継されて送信キューが
+数 MB 滞留し、再送と RTT 増加でトンネルが詰まっていた。
+
+- 原因: AdGuard CLI の auto プロキシ既定値
+  `filtered_ports: '80:5221,5300:49151'` は 7844 を含む。
+  cloudflared の edge 接続（TCP/UDP 7844）が透過対象になっていた。
+- 判定:
+  - `~/.local/share/adguard-cli/proxy.yaml` の `filtered_ports` に
+    7844 が含まれるか確認する。
+  - `ss -tnp | grep adguard-cli | grep ':7844'` に接続があれば中継中。
+  - `ss -tnp | grep cloudflared | grep ':7844'` の Send-Q が大きく、
+    cloudflared の metrics で `request_errors` が増える。
+- 対策:
+  1. `filtered_ports` から 7844 を外す。
+     例: `'80:5221,5300:7843,7845:49151'`
+  2. `adguard-cli` を再起動して設定を反映する。CLI の `restart` が
+     効かない場合は `systemctl restart adguard-cli` を使う。権限が
+     ない場合はプロセスを終了し、systemd の `Restart=always` で
+     再起動させる。
+  3. `cloudflared` を再起動して新しい edge 接続を張る。
+  4. `adguard-cli` の 7844 中継が 0 件、cloudflared の 7844 Send-Q が 0、
+     公開ホストが IPv4/IPv6 とも期待どおりの HTTP ステータスを返すことを
+     確認する。
+- 再発防止:
+  - `proxy.yaml` の除外設定を維持し、AdGuard CLI 更新後に
+    `filtered_ports` を再確認する。
+  - `adguard-watchdog` は待受キュー飽和を見るが、本件のような
+    トンネルポートの中継は検知できない。passkey-gateway の
+    `config-audit`（日次）と `gate-guard`（15 秒毎、公開ホスト `/` の
+    疎通と 7844 除外・中継接続を検査）でドリフトと再発を検知する。
+
 ## 6. 参考（2026-10〜11 の実測）
 
 - NIC: `<pci-id>` rev `<rev>`、ドライバ `<vendor-driver>` `<version>`（DKMS）。
