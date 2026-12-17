@@ -11,18 +11,18 @@ const FILES: [&str; 3] = [
 ];
 
 fn is_root() -> bool {
-    if let Ok(output) = Command::new("id").arg("-u").output() {
-        if output.status.success() {
-            return String::from_utf8_lossy(&output.stdout).trim() == "0";
-        }
-    }
     if let Ok(status) = fs::read_to_string("/proc/self/status") {
         for line in status.lines() {
             if let Some(rest) = line.strip_prefix("Uid:") {
-                if let Some(uid) = rest.split_whitespace().next() {
-                    return uid == "0";
+                if let Some(euid) = rest.split_whitespace().nth(1) {
+                    return euid == "0";
                 }
             }
+        }
+    }
+    if let Ok(output) = Command::new("id").arg("-u").output() {
+        if output.status.success() {
+            return String::from_utf8_lossy(&output.stdout).trim() == "0";
         }
     }
     false
@@ -30,7 +30,12 @@ fn is_root() -> bool {
 
 fn main() -> ExitCode {
     if !is_root() {
-        eprintln!("run as root: sudo {}", std::env::args().next().unwrap_or_else(|| "uninstall.rs".to_string()));
+        eprintln!(
+            "run as root: sudo {}",
+            std::env::args()
+                .next()
+                .unwrap_or_else(|| "uninstall.rs".to_string())
+        );
         return ExitCode::from(1);
     }
 
@@ -40,7 +45,12 @@ fn main() -> ExitCode {
         .status();
 
     for path in FILES {
-        let _ = fs::remove_file(path);
+        if let Err(e) = fs::remove_file(path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("failed to remove {}: {}", path, e);
+                return ExitCode::from(1);
+            }
+        }
     }
 
     // systemctl daemon-reload
