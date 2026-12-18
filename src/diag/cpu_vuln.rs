@@ -13,7 +13,7 @@ impl<S: SystemInterface> Diagnostic for CpuVulnerabilityDiagnostic<S> {
     }
     fn run(&self) -> Result<DiagnosticData, DiagnosticError> {
         let mut vuln_map = std::collections::HashMap::new();
-        let vulns = vec!["meltdown", "spectre_v1", "spectre_v2", "mds", "l1tf"];
+        let vulns = ["meltdown", "spectre_v1", "spectre_v2", "mds", "l1tf"];
 
         for vuln in vulns {
             let path = format!("/sys/devices/system/cpu/vulnerabilities/{}", vuln);
@@ -38,20 +38,19 @@ fn calculate_cpu_vuln_diag(
     let mut status_lines = Vec::new();
     let mut statuses = Vec::new();
 
-    let mut keys: Vec<_> = vuln_map.keys().collect();
-    keys.sort();
+    let mut entries: Vec<(String, String)> = vuln_map.into_iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
 
-    for vuln in keys {
-        let text = vuln_map.get(vuln).unwrap();
+    for (vuln, text) in entries {
         let short_text = if text.chars().count() > 25 {
             let prefix: String = text.chars().take(22).collect();
             format!("{}...", prefix)
         } else {
-            text.to_string()
+            text.clone()
         };
 
-        let is_vuln = text.to_lowercase().contains("vulnerable")
-            || text.to_lowercase().contains("susceptible");
+        let lower = text.to_lowercase();
+        let is_vuln = lower.contains("vulnerable") || lower.contains("susceptible");
         let mark = if is_vuln { "⚠️" } else { "🛡️" };
 
         status_lines.push(format!("{}{} ({})", mark, vuln, short_text));
@@ -98,12 +97,15 @@ mod tests {
     #[test]
     fn test_calculate_cpu_vuln_diag_multibyte_truncation() {
         let mut map = HashMap::new();
-        map.insert(
-            "spectre_v2".to_string(),
-            "緩和策: マルチバイト文字列を含む非常に長いステータス情報テスト".to_string(),
-        );
+        // 30 Japanese characters (> 25 chars and > 25 bytes, byte index 22 is not a char boundary)
+        let long_jp = "緩和済みステータス文字列ああああああああああああああああああ";
+        assert!(long_jp.chars().count() > 25);
+        map.insert("spectre_v2".to_string(), long_jp.to_string());
+
         let result = calculate_cpu_vuln_diag(map);
         assert!(result.is_ok());
-        assert!(result.unwrap().readable.contains("..."));
+        let data = result.unwrap();
+        let expected_prefix: String = long_jp.chars().take(22).collect();
+        assert!(data.readable.contains(&format!("{}...", expected_prefix)));
     }
 }
