@@ -282,6 +282,9 @@ fn queue_sample(port: u32) -> Result<(u64, u64, u64), ()> {
         .args(["-H", "-lnt", &filter])
         .output()
         .map_err(|_| ())?;
+    if !out.status.success() {
+        return Err(());
+    }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
     if lines.is_empty() {
@@ -318,7 +321,7 @@ fn violates(recv: u64, send: u64, close_wait: u64, cfg: &Config) -> bool {
     if send == 0 {
         send = 128;
     }
-    let mut threshold = send * cfg.queue_threshold_pct / 100;
+    let mut threshold = send.saturating_mul(cfg.queue_threshold_pct) / 100;
     if threshold == 0 {
         threshold = 1;
     }

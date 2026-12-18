@@ -112,7 +112,12 @@ fn create_unique_tmp(target: &std::path::Path) -> Result<(PathBuf, fs::File)> {
     .into())
 }
 
-fn print_diff(val1: &serde_json::Value, val2: &serde_json::Value, path: String) {
+fn collect_diff_lines(
+    val1: &serde_json::Value,
+    val2: &serde_json::Value,
+    path: String,
+    out: &mut Vec<String>,
+) {
     if val1 == val2 {
         return;
     }
@@ -129,16 +134,24 @@ fn print_diff(val1: &serde_json::Value, val2: &serde_json::Value, path: String) 
                     format!("{}.{}", path, key)
                 };
                 match (map1.get(key), map2.get(key)) {
-                    (Some(v1), Some(v2)) => print_diff(v1, v2, p),
-                    (Some(_), None) => println!("Removed: {}", p),
-                    (None, Some(_)) => println!("Added: {}", p),
-                    (None, None) => unreachable!(),
+                    (Some(v1), Some(v2)) => collect_diff_lines(v1, v2, p, out),
+                    (Some(_), None) => out.push(format!("Removed: {}", p)),
+                    (None, Some(_)) => out.push(format!("Added: {}", p)),
+                    (None, None) => {}
                 }
             }
         }
         (v1, v2) => {
-            println!("Changed: {} ({} -> {})", path, v1, v2);
+            out.push(format!("Changed: {} ({} -> {})", path, v1, v2));
         }
+    }
+}
+
+fn print_diff(val1: &serde_json::Value, val2: &serde_json::Value, path: String) {
+    let mut lines = Vec::new();
+    collect_diff_lines(val1, val2, path, &mut lines);
+    for line in lines {
+        println!("{}", line);
     }
 }
 
@@ -156,12 +169,14 @@ fn main() -> Result<()> {
         }
         Commands::Save { path } => {
             let mut snapshot = serde_json::Map::new();
+            let mut any_failed = false;
             for d in diag::get_all_diagnostics() {
                 match d.run() {
                     Ok(data) => {
                         snapshot.insert(d.id().to_string(), data.raw);
                     }
                     Err(e) => {
+                        any_failed = true;
                         eprintln!("⚠️ 警告: 診断 '{}' が失敗したため、スナップショットに保存されませんでした: {}", d.id(), e);
                     }
                 }
@@ -180,17 +195,23 @@ fn main() -> Result<()> {
                 return Err(e.into());
             }
             println!("Snapshot saved.");
+            if any_failed {
+                eprintln!("error: 一部の診断に失敗したため、保存したスナップショットは不完全です");
+                std::process::exit(1);
+            }
         }
         Commands::Compare { baseline } => {
             let baseline_content = read_bounded_regular_file(&baseline, MAX_BASELINE_BYTES)?;
             let baseline_json: serde_json::Value = serde_json::from_str(&baseline_content)?;
             let mut current = serde_json::Map::new();
+            let mut any_failed = false;
             for d in diag::get_all_diagnostics() {
                 match d.run() {
                     Ok(data) => {
                         current.insert(d.id().to_string(), data.raw);
                     }
                     Err(e) => {
+                        any_failed = true;
                         eprintln!(
                             "⚠️ 警告: 診断 '{}' が失敗したため、比較から除外されました: {}",
                             d.id(),
@@ -201,12 +222,16 @@ fn main() -> Result<()> {
             }
 
             let current_json = serde_json::Value::Object(current);
-            if current_json == baseline_json {
-                println!("No drift detected.");
-            } else {
+            if current_json != baseline_json {
                 println!("Drift detected!");
                 print_diff(&baseline_json, &current_json, "".to_string());
+                std::process::exit(1);
             }
+            if any_failed {
+                eprintln!("error: 一部の診断に失敗したため、比較が不完全です");
+                std::process::exit(1);
+            }
+            println!("No drift detected.");
         }
         Commands::Watch {
             interface,
@@ -238,6 +263,22 @@ mod tests {
         assert!(parse_interval("x").is_err());
         assert_eq!(parse_interval("1").unwrap(), 1);
         assert_eq!(parse_interval("5").unwrap(), 5);
+    }
+
+    #[test]
+    fn collect_diff_lines_is_deterministic_and_sorted() {
+        let base = serde_json::json!({"z": 1, "a": 2, "m": 3});
+        let curr = serde_json::json!({"z": 9, "b": 4, "m": 3});
+        let mut lines = Vec::new();
+        super::collect_diff_lines(&base, &curr, String::new(), &mut lines);
+        assert_eq!(
+            lines,
+            vec![
+                "Removed: a".to_string(),
+                "Added: b".to_string(),
+                "Changed: z (1 -> 9)".to_string(),
+            ]
+        );
     }
 
     #[test]

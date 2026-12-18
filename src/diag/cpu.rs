@@ -7,6 +7,11 @@ pub struct CpuFrequencyDiagnostic<S: SystemInterface> {
     pub sys: S,
 }
 
+fn is_cpu_core_dir(name: &str) -> bool {
+    name.strip_prefix("cpu")
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+}
+
 impl<S: SystemInterface> Diagnostic for CpuFrequencyDiagnostic<S> {
     fn id(&self) -> &str {
         "cpu_frequency"
@@ -21,10 +26,7 @@ impl<S: SystemInterface> Diagnostic for CpuFrequencyDiagnostic<S> {
         if let Ok(entries) = self.sys.read_dir(cpu_dir) {
             for path in entries {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if name.starts_with("cpu")
-                    && !name[3..].is_empty()
-                    && name[3..].chars().all(|c| c.is_ascii_digit())
-                {
+                if is_cpu_core_dir(name) {
                     cores += 1;
 
                     // frequency
@@ -147,6 +149,16 @@ mod tests {
         fn run_command(&self, _program: &str, _args: &[&str]) -> Result<String, DiagnosticError> {
             Ok("".to_string())
         }
+    }
+
+    #[test]
+    fn test_is_cpu_core_dir() {
+        assert!(is_cpu_core_dir("cpu0"));
+        assert!(is_cpu_core_dir("cpu12"));
+        assert!(!is_cpu_core_dir("cpu"));
+        assert!(!is_cpu_core_dir("cpufreq"));
+        assert!(!is_cpu_core_dir("cpu0a"));
+        assert!(!is_cpu_core_dir(""));
     }
 
     #[test]

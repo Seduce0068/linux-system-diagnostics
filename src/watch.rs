@@ -406,17 +406,54 @@ struct EventRecord<'a> {
     duration_ms: u64,
 }
 
-fn write_event(cfg: &WatchConfig, record: &EventRecord<'_>) -> std::io::Result<()> {
-    if let Some(parent) = cfg.out.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-            }
+/// 出力先の親ディレクトリを権限 0700 (Unix) で用意する。
+fn ensure_private_parent(path: &Path) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if parent.as_os_str().is_empty() {
+            return Ok(());
         }
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(parent)?;
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            fs::create_dir_all(parent)
+        }
+    } else {
+        Ok(())
     }
+}
+
+/// 0600 (Unix) で開くための OpenOptions 構築。
+fn private_open_options() -> OpenOptions {
+    let mut opts = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts
+}
+
+fn reject_symlink(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to write through symlink: {}", path.display()),
+        )),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn write_event(cfg: &WatchConfig, record: &EventRecord<'_>) -> std::io::Result<()> {
+    ensure_private_parent(&cfg.out)?;
+    reject_symlink(&cfg.out)?;
 
     let payload = json!({
         "schema_version": 2,
@@ -430,23 +467,10 @@ fn write_event(cfg: &WatchConfig, record: &EventRecord<'_>) -> std::io::Result<(
         "evidence": record.evidence,
     });
 
-    if let Ok(meta) = fs::symlink_metadata(&cfg.out) {
-        if meta.file_type().is_symlink() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("refusing to append to symlink: {}", cfg.out.display()),
-            ));
-        }
-    }
-
-    let mut opts = OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(&cfg.out)?;
+    let mut file = private_open_options()
+        .create(true)
+        .append(true)
+        .open(&cfg.out)?;
     writeln!(file, "{}", serde_json::to_string(&payload)?)?;
     file.flush()
 }
@@ -465,16 +489,8 @@ fn write_heartbeat(
     last_event_epoch: u64,
 ) -> std::io::Result<()> {
     let path = heartbeat_path(&cfg.out);
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-            }
-        }
-    }
+    ensure_private_parent(&path)?;
+    reject_symlink(&path)?;
 
     let record = json!({
         "schema_version": 2,
@@ -486,43 +502,44 @@ fn write_heartbeat(
         "last_event_epoch": last_event_epoch,
     });
 
-    // 同一ディレクトリ内の rename は atomic。create_new + 一意な一時名で
-    // 事前配置されたシンボリックリンクを踏まない。
-    let mut opened = None;
-    for attempt in 0..16u32 {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let candidate = path.with_extension(format!(
-            "heartbeat.tmp.{}.{nanos}.{attempt}",
-            std::process::id()
-        ));
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
+    // 同一ディレクトリ内の rename は atomic。create_new で既存ファイルや
+    // シンボリックリンクの上書きを防ぎつつ一意な一時ファイルを作る。
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut tmp = None;
+    let mut file = None;
+    for attempt in 0u32..16 {
+        let candidate = path.with_extension(format!("heartbeat.tmp.{}.{}.{}", pid, nanos, attempt));
+        match private_open_options()
+            .create_new(true)
+            .write(true)
+            .open(&candidate)
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        match opts.open(&candidate) {
-            Ok(file) => {
-                opened = Some((candidate, file));
+            Ok(f) => {
+                tmp = Some(candidate);
+                file = Some(f);
                 break;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
         }
     }
-    let (tmp, mut file) = opened.ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "could not create unique heartbeat temporary file",
-        )
-    })?;
-    if let Err(err) =
-        writeln!(file, "{}", serde_json::to_string(&record)?).and_then(|()| file.flush())
-    {
+    let (tmp, mut file) = match (tmp, file) {
+        (Some(t), Some(f)) => (t, f),
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "failed to create unique heartbeat temp file",
+            ))
+        }
+    };
+    if let Err(err) = (|| -> std::io::Result<()> {
+        writeln!(file, "{}", serde_json::to_string(&record)?)?;
+        file.flush()
+    })() {
         drop(file);
         let _ = fs::remove_file(&tmp);
         return Err(err);
@@ -978,16 +995,24 @@ fn local_utc_offset() -> String {
 }
 
 fn parse_offset_seconds(offset: &str) -> i64 {
-    if offset.len() != 6 {
+    if offset.len() != 6 || !offset.is_ascii() {
         return 0;
     }
-    let sign = match offset.as_bytes()[0] {
+    let bytes = offset.as_bytes();
+    if bytes[3] != b':' {
+        return 0;
+    }
+    let sign = match bytes[0] {
         b'+' => 1,
         b'-' => -1,
         _ => return 0,
     };
-    let hours: i64 = offset[1..3].parse().unwrap_or(0);
-    let minutes: i64 = offset[4..6].parse().unwrap_or(0);
+    let Ok(hours) = offset[1..3].parse::<i64>() else {
+        return 0;
+    };
+    let Ok(minutes) = offset[4..6].parse::<i64>() else {
+        return 0;
+    };
     sign * (hours * 3600 + minutes * 60)
 }
 
@@ -1148,6 +1173,8 @@ mod tests {
         assert_eq!(parse_offset_seconds("+09:00"), 32_400);
         assert_eq!(parse_offset_seconds("-05:30"), -19_800);
         assert_eq!(parse_offset_seconds("bad"), 0);
+        assert_eq!(parse_offset_seconds("+09000"), 0);
+        assert_eq!(parse_offset_seconds("+あ12"), 0);
     }
 
     #[test]
@@ -1345,12 +1372,12 @@ mod tests {
     #[test]
     fn test_write_event_rejects_symlink() {
         let dir =
-            std::env::temp_dir().join(format!("system-diag-symlink-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("real.jsonl");
-        std::fs::write(&target, b"keep").unwrap();
-        let link = dir.join("watch.jsonl");
+            std::env::temp_dir().join(format!("system-diag-symlink-event-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("real.txt");
+        fs::write(&target, "original\n").unwrap();
+        let link = dir.join("net-watch.jsonl");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
         let cfg = WatchConfig {
@@ -1360,21 +1387,51 @@ mod tests {
             once: true,
             quiet: true,
         };
-        let snap = snapshot(true, Some("192.0.2.1"), true, true, true, true, true);
-        let rec = EventRecord {
-            event: "once",
-            epoch: 1_700_000_000,
-            offset_seconds: 0,
-            health: Health::Ok,
-            reason: "ok",
-            snapshot: &snap,
-            evidence: &[],
-            duration_ms: 1,
-        };
-        let err = write_event(&cfg, &rec).unwrap_err();
+        let snap = snapshot(true, Some("192.0.2.111"), true, true, true, true, true);
+        let err = write_event(
+            &cfg,
+            &EventRecord {
+                event: "once",
+                epoch: 1_700_000_000,
+                offset_seconds: 0,
+                health: Health::Ok,
+                reason: "ok",
+                snapshot: &snap,
+                evidence: &[],
+                duration_ms: 1,
+            },
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original\n");
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_write_heartbeat_rejects_symlink_target() {
+        let dir =
+            std::env::temp_dir().join(format!("system-diag-symlink-hb-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("real-hb.txt");
+        fs::write(&target, "keep\n").unwrap();
+        let out = dir.join("net-watch.jsonl");
+        let hb = heartbeat_path(&out);
+        std::os::unix::fs::symlink(&target, &hb).unwrap();
+
+        let cfg = WatchConfig {
+            interface: "lo".to_string(),
+            interval: Duration::from_secs(5),
+            out,
+            once: false,
+            quiet: true,
+        };
+        let err = write_heartbeat(&cfg, 1_700_000_000, 0, 1, 5, 0).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep\n");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
