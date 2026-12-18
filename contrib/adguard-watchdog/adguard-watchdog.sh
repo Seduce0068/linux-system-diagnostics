@@ -72,7 +72,15 @@ validate_bool() {
 
 validate_config() {
     [[ -n $SERVICE ]] || SERVICE=adguard-cli
+    if [[ $SERVICE == -* ]]; then
+        printf 'error: SERVICE must not start with -: %s\n' "$SERVICE" >&2
+        exit 2
+    fi
     [[ -n $CHAIN ]] || CHAIN=AGCLI
+    if [[ $CHAIN == -* ]]; then
+        printf 'error: CHAIN must not start with -: %s\n' "$CHAIN" >&2
+        exit 2
+    fi
     [[ -n $STATE_DIR ]] || STATE_DIR=/run
 
     [[ $QUEUE_THRESHOLD_PCT =~ ^[0-9]+$ ]] || QUEUE_THRESHOLD_PCT=75
@@ -195,6 +203,11 @@ restart_service() {
         return 0
     fi
 
+    if [[ -L $STAMP_FILE ]]; then
+        log "refusing to write stamp through symlink: $STAMP_FILE"
+        return 1
+    fi
+
     log "restarting $SERVICE"
     date +%s >"$STAMP_FILE"
     if ! systemctl restart "$SERVICE"; then
@@ -236,6 +249,10 @@ main() {
     LOCK_FILE="$STATE_DIR/adguard-watchdog.lock"
     STAMP_FILE="$STATE_DIR/adguard-watchdog.last-restart"
     mkdir -p "$STATE_DIR"
+    if [[ -L $LOCK_FILE ]]; then
+        log "refusing to open lock symlink: $LOCK_FILE"
+        exit 1
+    fi
     exec 9>"$LOCK_FILE"
     if ! flock -n 9; then
         log "another instance is running"
