@@ -83,16 +83,36 @@ validate_config() {
     fi
     [[ -n $STATE_DIR ]] || STATE_DIR=/run
 
-    [[ $QUEUE_THRESHOLD_PCT =~ ^[0-9]+$ ]] || QUEUE_THRESHOLD_PCT=75
+    if [[ $QUEUE_THRESHOLD_PCT =~ ^[0-9]+$ ]]; then
+        QUEUE_THRESHOLD_PCT=$((10#$QUEUE_THRESHOLD_PCT))
+    else
+        QUEUE_THRESHOLD_PCT=75
+    fi
     (( QUEUE_THRESHOLD_PCT >= 1 && QUEUE_THRESHOLD_PCT <= 100 )) \
         || QUEUE_THRESHOLD_PCT=75
 
-    [[ $CLOSE_WAIT_THRESHOLD =~ ^[0-9]+$ ]] || CLOSE_WAIT_THRESHOLD=100
+    if [[ $CLOSE_WAIT_THRESHOLD =~ ^[0-9]+$ ]]; then
+        CLOSE_WAIT_THRESHOLD=$((10#$CLOSE_WAIT_THRESHOLD))
+    else
+        CLOSE_WAIT_THRESHOLD=100
+    fi
     (( CLOSE_WAIT_THRESHOLD >= 1 )) || CLOSE_WAIT_THRESHOLD=100
 
-    [[ $COOLDOWN_SECONDS =~ ^[0-9]+$ ]] || COOLDOWN_SECONDS=600
-    [[ $CONFIRM_DELAY =~ ^[0-9]+$ ]] || CONFIRM_DELAY=2
-    [[ $POST_RESTART_DELAY =~ ^[0-9]+$ ]] || POST_RESTART_DELAY=2
+    if [[ $COOLDOWN_SECONDS =~ ^[0-9]+$ ]]; then
+        COOLDOWN_SECONDS=$((10#$COOLDOWN_SECONDS))
+    else
+        COOLDOWN_SECONDS=600
+    fi
+    if [[ $CONFIRM_DELAY =~ ^[0-9]+$ ]]; then
+        CONFIRM_DELAY=$((10#$CONFIRM_DELAY))
+    else
+        CONFIRM_DELAY=2
+    fi
+    if [[ $POST_RESTART_DELAY =~ ^[0-9]+$ ]]; then
+        POST_RESTART_DELAY=$((10#$POST_RESTART_DELAY))
+    else
+        POST_RESTART_DELAY=2
+    fi
 
     validate_bool DRY_RUN "$DRY_RUN"
     validate_bool VERBOSE "$VERBOSE"
@@ -219,7 +239,7 @@ restart_service() {
     sleep "$POST_RESTART_DELAY"
     ports=$(detect_ports) || ports=""
     if [[ -z $ports ]]; then
-        log "AGCLI chain not found after restart"
+        log "$CHAIN chain not found after restart"
         return 0
     fi
 
@@ -287,7 +307,7 @@ main() {
     sleep "$CONFIRM_DELAY"
 
     if ! ports=$(detect_ports); then
-        log "AGCLI chain disappeared during confirmation; skip"
+        log "$CHAIN chain disappeared during confirmation; skip"
         exit 0
     fi
 

@@ -5,3 +5,6 @@
 
 /target
 baseline.json
+
+# Serena ローカル状態（生成物）
+.serena/

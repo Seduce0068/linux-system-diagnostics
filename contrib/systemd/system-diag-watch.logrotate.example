@@ -1,0 +1,14 @@
+# Example logrotate configuration for `system-diag-tool watch` JSONL output.
+# Adjust the path if XDG_STATE_HOME is customized or run as a user logrotate job:
+#   logrotate -s ~/.local/state/system-diag/logrotate.status ~/.config/system-diag/logrotate.conf
+/home/<user>/.local/state/system-diag/net-watch.jsonl {
+    weekly
+    maxsize 10M
+    rotate 5
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    create 0600 <user> <user>
+}
