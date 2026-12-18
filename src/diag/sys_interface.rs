@@ -17,6 +17,29 @@ pub trait SystemInterface: Send + Sync {
 
 pub struct RealSystem;
 
+fn open_file_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NONBLOCK (0o4000 on these Linux targets) prevents blocking indefinitely
+        // if `path` is a FIFO (named pipe) before `file.metadata()` can reject it.
+        const O_NONBLOCK: i32 = 0o4000;
+        opts.custom_flags(O_NONBLOCK);
+    }
+    opts.open(path)
+}
+
 fn read_limited<R: Read>(reader: R, max_bytes: usize) -> std::io::Result<Vec<u8>> {
     let mut buf = Vec::new();
     reader
@@ -125,8 +148,9 @@ fn run_command_with_timeout(
 impl SystemInterface for RealSystem {
     fn read_to_string<P: AsRef<Path>>(&self, path: P) -> Result<String, DiagnosticError> {
         let path = path.as_ref();
-        // Open first and inspect fd metadata to avoid metadata-before-open TOCTOU.
-        let file = std::fs::File::open(path).map_err(DiagnosticError::Io)?;
+        // Open with O_NONBLOCK (where supported) and inspect fd metadata to avoid
+        // both FIFO open hangs and metadata-before-open TOCTOU.
+        let file = open_file_nonblocking(path).map_err(DiagnosticError::Io)?;
         let meta = file.metadata().map_err(DiagnosticError::Io)?;
         if !meta.is_file() {
             return Err(DiagnosticError::Io(std::io::Error::new(
@@ -146,6 +170,7 @@ impl SystemInterface for RealSystem {
         for entry in std::fs::read_dir(path).map_err(DiagnosticError::Io)? {
             paths.push(entry.map_err(DiagnosticError::Io)?.path());
         }
+        paths.sort();
         Ok(paths)
     }
     fn run_command(&self, program: &str, args: &[&str]) -> Result<String, DiagnosticError> {
@@ -158,20 +183,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_run_command_success() {
+    fn test_run_command_echo() {
         let sys = RealSystem;
-        let result = sys.run_command("sh", &["-c", "printf ok"]);
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), "ok");
+        let out = sys.run_command("echo", &["hello"]).unwrap();
+        assert_eq!(out.trim(), "hello");
     }
 
     #[test]
-    fn test_run_command_nonzero_exit_returns_err() {
+    fn test_run_command_failure_returns_err() {
         let sys = RealSystem;
-        let result = sys.run_command("sh", &["-c", "echo failed >&2; exit 1"]);
+        let result = sys.run_command("false", &[]);
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
-        assert!(err.contains("failed"), "unexpected error: {}", err);
+        assert!(err.contains("exited with"), "unexpected error: {}", err);
     }
 
     #[test]
@@ -202,6 +226,44 @@ mod tests {
         let sys = RealSystem;
         let err = sys.read_to_string(&big).unwrap_err().to_string();
         assert!(err.contains("maximum size"), "unexpected error: {}", err);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_read_to_string_rejects_fifo_without_hanging() {
+        let dir = std::env::temp_dir().join(format!("lsd_fifo_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("pipe.fifo");
+        let status = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(status.success(), "mkfifo failed");
+
+        let sys = RealSystem;
+        let err = sys.read_to_string(&fifo).unwrap_err().to_string();
+        assert!(
+            err.contains("not a regular file"),
+            "unexpected error: {}",
+            err
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_read_dir_is_sorted_deterministically() {
+        let dir = std::env::temp_dir().join(format!("lsd_dir_sort_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["z.conf", "a.conf", "m.conf"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let sys = RealSystem;
+        let entries = sys.read_dir(&dir).unwrap();
+        let names: Vec<String> = entries
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        assert_eq!(names, vec!["a.conf", "m.conf", "z.conf"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

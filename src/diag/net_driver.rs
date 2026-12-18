@@ -19,7 +19,8 @@ impl<S: SystemInterface> Diagnostic for LanDriverDiagnostic<S> {
 
         let blacklist_active = check_blacklist_r8169(&self.sys);
 
-        if let Ok(entries) = self.sys.read_dir("/sys/class/net") {
+        if let Ok(mut entries) = self.sys.read_dir("/sys/class/net") {
+            entries.sort();
             for entry in entries {
                 let iface_name = match entry.file_name() {
                     Some(name) => name.to_string_lossy().into_owned(),
@@ -90,11 +91,10 @@ fn check_blacklist_r8169<S: SystemInterface>(sys: &S) -> bool {
             if let Ok(content) = sys.read_to_string(&entry) {
                 for line in content.lines() {
                     let trimmed = line.trim();
-                    if trimmed.starts_with("blacklist") {
-                        let parts: Vec<&str> = trimmed.split_whitespace().collect();
-                        if parts.len() >= 2 && parts[1] == "r8169" {
-                            return true;
-                        }
+                    let uncommented = trimmed.split('#').next().unwrap_or("");
+                    let parts: Vec<&str> = uncommented.split_whitespace().collect();
+                    if parts.len() >= 2 && parts[0] == "blacklist" && parts[1] == "r8169" {
+                        return true;
                     }
                 }
             }
@@ -217,5 +217,24 @@ mod tests {
         assert!(res
             .readable
             .contains("有線LAN (enp4s0) ドライバ: r8169 (正常)"));
+    }
+
+    #[test]
+    fn test_blacklist_requires_exact_keyword_and_ignores_comments() {
+        let mut files = HashMap::new();
+        let mut dirs = HashMap::new();
+        dirs.insert(
+            PathBuf::from("/etc/modprobe.d"),
+            vec![PathBuf::from("/etc/modprobe.d/custom.conf")],
+        );
+        files.insert(
+            PathBuf::from("/etc/modprobe.d/custom.conf"),
+            "# blacklist r8169
+blacklist_extra r8169
+"
+            .to_string(),
+        );
+        let sys = MockSystem { files, dirs };
+        assert!(!check_blacklist_r8169(&sys));
     }
 }

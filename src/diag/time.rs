@@ -1,6 +1,9 @@
-use crate::diag::{error::DiagnosticError, Diagnostic, DiagnosticData};
+use crate::diag::{
+    error::DiagnosticError,
+    sys_interface::{RealSystem, SystemInterface},
+    Diagnostic, DiagnosticData,
+};
 use serde_json::json;
-use std::process::Command;
 
 pub struct NtpTimeSyncDiagnostic;
 impl Diagnostic for NtpTimeSyncDiagnostic {
@@ -16,27 +19,28 @@ impl Diagnostic for NtpTimeSyncDiagnostic {
 
         if is_systemd {
             available = true;
-            if let Ok(out) = Command::new("timedatectl").arg("show").output() {
-                if out.status.success() {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    for line in stdout.lines() {
-                        let parts: Vec<&str> = line.split('=').collect();
-                        if parts.len() == 2 {
-                            let key = parts[0].trim();
-                            let val = parts[1].trim();
-                            if key == "NTP" {
-                                ntp_active = val == "yes";
-                            } else if key == "NTPSynchronized" {
-                                synchronized = val == "yes";
-                            }
-                        }
-                    }
-                }
+            if let Ok(stdout) = RealSystem.run_command("timedatectl", &["show"]) {
+                (ntp_active, synchronized) = parse_timedatectl_show(&stdout);
             }
         }
 
         calculate_ntp_diag(available, ntp_active, synchronized)
     }
+}
+
+fn parse_timedatectl_show(stdout: &str) -> (bool, bool) {
+    let mut ntp_active = false;
+    let mut synchronized = false;
+    for line in stdout.lines() {
+        if let Some((key, val)) = line.split_once('=') {
+            match key.trim() {
+                "NTP" => ntp_active = val.trim() == "yes",
+                "NTPSynchronized" => synchronized = val.trim() == "yes",
+                _ => {}
+            }
+        }
+    }
+    (ntp_active, synchronized)
 }
 
 fn calculate_ntp_diag(
@@ -75,6 +79,16 @@ fn calculate_ntp_diag(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_timedatectl_show() {
+        let sample = "Timezone=Asia/Tokyo\nNTP=yes\nNTPSynchronized=yes\nExtra=a=b\n";
+        assert_eq!(parse_timedatectl_show(sample), (true, true));
+        assert_eq!(
+            parse_timedatectl_show("NTP=no\nNTPSynchronized=no\n"),
+            (false, false)
+        );
+    }
 
     #[test]
     fn test_calculate_ntp_diag_normal() {
