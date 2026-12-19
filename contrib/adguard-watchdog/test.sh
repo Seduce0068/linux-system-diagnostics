@@ -181,4 +181,49 @@ for spec in "DRY_RUN=yes" "VERBOSE=maybe" "ALLOW_NONROOT=2"; do
 done
 pass "validate_config rejects invalid boolean values"
 
+# Leading-zero numeric values (e.g. 08, 09) must be parsed as base-10, not octal.
+(
+    QUEUE_THRESHOLD_PCT=08
+    CLOSE_WAIT_THRESHOLD=09
+    COOLDOWN_SECONDS=08
+    CONFIRM_DELAY=08
+    POST_RESTART_DELAY=09
+    validate_config
+    [[ $QUEUE_THRESHOLD_PCT == 8 && $CLOSE_WAIT_THRESHOLD == 9 && $COOLDOWN_SECONDS == 8 ]]
+) || fail "validate_config failed on leading-zero base-10 values"
+pass "validate_config handles leading-zero numeric values"
+
+
+# Leading dash in SERVICE or CHAIN must fail closed (exit 2) to prevent option injection.
+for spec in "SERVICE=-bad" "CHAIN=-bad"; do
+    set +e
+    ( eval "$spec"; validate_config ) 2>/dev/null
+    code=$?
+    set -e
+    [[ $code -eq 2 ]] || fail "validate_config accepted $spec (exit $code)"
+done
+pass "validate_config rejects leading-dash SERVICE/CHAIN"
+
+# Symlink STAMP_FILE must be refused before writing.
+rm -f "$tmp/stamp-link" "$tmp/target"
+ln -s "$tmp/target" "$tmp/stamp-link"
+set +e
+out=$( ( STAMP_FILE="$tmp/stamp-link"; restart_service ) 2>&1 )
+code=$?
+set -e
+[[ $code -eq 1 && $out == *"refusing to write stamp through symlink"* ]]     || fail "restart_service should refuse symlink STAMP_FILE (exit $code, out: $out)"
+rm -f "$tmp/stamp-link"
+pass "restart_service refuses symlink STAMP_FILE"
+
+# Symlink LOCK_FILE must be refused before opening.
+rm -f "$tmp/adguard-watchdog.lock" "$tmp/lock-target"
+ln -s "$tmp/lock-target" "$tmp/adguard-watchdog.lock"
+set +e
+out=$( ( main ) 2>&1 )
+code=$?
+set -e
+[[ $code -eq 1 && $out == *"refusing to open lock symlink"* ]]     || fail "main should refuse symlink LOCK_FILE (exit $code, out: $out)"
+rm -f "$tmp/adguard-watchdog.lock"
+pass "main refuses symlink LOCK_FILE"
+
 printf 'all watchdog tests passed\n'

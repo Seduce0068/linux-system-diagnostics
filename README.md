@@ -39,7 +39,8 @@ TCP は同じ宛先の別ポート（443 と 53）を 2 系統として別々に
 （未設定時は `~/.local/state/system-diag/net-watch.jsonl`）。
 JSONL は状態変化時のみ追記する。監視ループの生存確認は、
 同じディレクトリの `net-watch.heartbeat` を毎周期上書きして行う。
-常駐時はこの heartbeat の mtime を監視すること。
+常駐時はこの heartbeat の mtime を監視すること（例: `stat -c '%Y %y' "${XDG_STATE_HOME:-$HOME/.local/state}/system-diag/net-watch.heartbeat"`）。
+長期常駐時の `net-watch.jsonl` ローテーションには `contrib/systemd/system-diag-watch.logrotate.example` を利用できる。
 
 `watch` は外部コマンドに上限時間を設け、失敗を次のように分類する。
 
