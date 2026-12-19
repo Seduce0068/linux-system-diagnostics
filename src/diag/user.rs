@@ -14,11 +14,11 @@ impl<S: SystemInterface> Diagnostic for ActiveUsersSshDiagnostic<S> {
     fn run(&self) -> Result<DiagnosticData, DiagnosticError> {
         let who_output = self.sys.run_command("who", &[]);
         let user_count = match who_output {
-            Ok(stdout) => stdout.trim().lines().count(),
+            Ok(stdout) => count_active_users(&stdout),
             _ => 0,
         };
 
-        let mut fail_count = 0;
+        let mut fail_count = 0u64;
         let mut auth_check_status = "ok".to_string();
 
         let is_systemd = std::path::Path::new("/run/systemd/system").exists();
@@ -33,11 +33,7 @@ impl<S: SystemInterface> Diagnostic for ActiveUsersSshDiagnostic<S> {
             );
 
             if let Ok(stdout) = ssh_log {
-                for line in stdout.lines() {
-                    if line.contains("Failed password") || line.contains("Invalid user") {
-                        fail_count += 1;
-                    }
-                }
+                fail_count = count_ssh_auth_failures(&stdout);
             }
         }
 
@@ -51,6 +47,23 @@ impl<S: SystemInterface> ActiveUsersSshDiagnostic<S> {
             .run_command("journalctl", &["-n", "1", "--no-pager"])
             .is_ok()
     }
+}
+
+fn count_active_users(who_stdout: &str) -> usize {
+    who_stdout
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count()
+}
+
+fn count_ssh_auth_failures(journal_stdout: &str) -> u64 {
+    let mut fail_count = 0u64;
+    for line in journal_stdout.lines() {
+        if line.contains("Failed password") || line.contains("Invalid user") {
+            fail_count = fail_count.saturating_add(1);
+        }
+    }
+    fail_count
 }
 
 fn calculate_user_diag(
@@ -88,5 +101,23 @@ mod tests {
         assert!(result.is_ok());
         let data = result.unwrap();
         assert!(data.readable.contains("1名"));
+    }
+
+    #[test]
+    fn test_count_active_users_ignores_blank_lines() {
+        assert_eq!(count_active_users(""), 0);
+        assert_eq!(count_active_users("   \n\n  "), 0);
+        assert_eq!(
+            count_active_users("alice pts/0 2026-12-19 07:00\n\n  \nbob pts/1 2026-12-19 07:05\n"),
+            2
+        );
+    }
+
+    #[test]
+    fn test_count_ssh_auth_failures() {
+        let log = "Dec 19 07:00:01 host sshd[1]: Failed password for root\n\
+                   Dec 19 07:00:02 host sshd[1]: Accepted publickey for alice\n\
+                   Dec 19 07:00:03 host sshd[1]: Invalid user admin from 1.2.3.4\n";
+        assert_eq!(count_ssh_auth_failures(log), 2);
     }
 }

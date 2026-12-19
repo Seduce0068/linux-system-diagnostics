@@ -2,6 +2,7 @@ use crate::diag::{
     error::DiagnosticError, sys_interface::SystemInterface, Diagnostic, DiagnosticData,
 };
 use serde_json::json;
+use std::net::Ipv4Addr;
 
 pub struct LocalGatewayPingDiagnostic<S: SystemInterface> {
     pub sys: S,
@@ -47,7 +48,27 @@ fn parse_gateway_ip(hex_ip: &str) -> Option<String> {
     if val == 0 {
         return None;
     }
-    Some(std::net::Ipv4Addr::from(val.to_ne_bytes()).to_string())
+    Some(Ipv4Addr::from(val.to_ne_bytes()).to_string())
+}
+
+fn parse_packet_loss(line: &str) -> Option<String> {
+    if !line.contains("packet loss") {
+        return None;
+    }
+    for token in line.split_whitespace() {
+        if let Some(num_str) = token.strip_suffix('%') {
+            if let Ok(val) = num_str.parse::<f64>() {
+                if val.is_finite() && (0.0..=100.0).contains(&val) {
+                    return Some(token.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_finite_non_neg_f64(s: &str) -> Option<f64> {
+    s.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)
 }
 
 fn calculate_net_diag(
@@ -57,11 +78,8 @@ fn calculate_net_diag(
 ) -> Result<DiagnosticData, DiagnosticError> {
     let mut loss = "100%".to_string();
     for line in ping_stdout.lines() {
-        if line.contains("packet loss") {
-            if let Some(pct_idx) = line.find("%") {
-                let start = line[..pct_idx].rfind(' ').unwrap_or(0);
-                loss = line[start..pct_idx + 1].trim().to_string();
-            }
+        if let Some(parsed_loss) = parse_packet_loss(line) {
+            loss = parsed_loss;
         }
     }
 
@@ -73,18 +91,17 @@ fn calculate_net_diag(
 
     for line in ping_stdout.lines() {
         if line.starts_with("rtt min/avg/max") {
-            let parts: Vec<&str> = line.split('=').collect();
-            if parts.len() == 2 {
-                rtt_str = parts[1].trim().to_string();
+            if let Some((_, rhs)) = line.split_once('=') {
+                rtt_str = rhs.trim().to_string();
                 let rtt_vals: Vec<&str> = rtt_str.split('/').collect();
                 if rtt_vals.len() == 4 {
-                    rtt_min = rtt_vals[0].parse::<f64>().ok();
-                    rtt_avg = rtt_vals[1].parse::<f64>().ok();
-                    rtt_max = rtt_vals[2].parse::<f64>().ok();
+                    rtt_min = parse_finite_non_neg_f64(rtt_vals[0]);
+                    rtt_avg = parse_finite_non_neg_f64(rtt_vals[1]);
+                    rtt_max = parse_finite_non_neg_f64(rtt_vals[2]);
                     rtt_mdev = rtt_vals[3]
-                        .split(' ')
+                        .split_whitespace()
                         .next()
-                        .and_then(|v| v.parse::<f64>().ok());
+                        .and_then(parse_finite_non_neg_f64);
                 }
             }
         }
@@ -115,12 +132,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_parse_gateway_ip_valid_and_invalid() {
+        let gw_hex = format!("{:08X}", u32::from_ne_bytes([192, 168, 1, 1]));
+        assert_eq!(parse_gateway_ip(&gw_hex), Some("192.168.1.1".to_string()));
+        assert_eq!(parse_gateway_ip("00000000"), None);
+        assert_eq!(parse_gateway_ip("ZZZZZZZZ"), None);
+        // 8-byte UTF-8 string must not panic on byte slicing.
+        assert_eq!(parse_gateway_ip("ああ12"), None);
+        assert_eq!(parse_gateway_ip("ああaa"), None);
+    }
+
+    #[test]
     fn test_calculate_net_diag_normal() {
         let stdout = "--- 192.168.1.1 ping statistics ---\n3 packets transmitted, 3 received, 0% packet loss\nrtt min/avg/max/mdev = 1.0/1.5/2.0/0.5 ms";
         let result = calculate_net_diag("eth0".to_string(), "192.168.1.1".to_string(), stdout);
         assert!(result.is_ok());
         let data = result.unwrap();
         assert!(data.readable.contains("0%"));
+        assert_eq!(data.raw["rtt_ms"]["min"], 1.0);
+        assert_eq!(data.raw["rtt_ms"]["mdev"], 0.5);
     }
 
     #[test]
@@ -133,12 +163,14 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_gateway_ip_boundaries() {
-        #[cfg(target_endian = "little")]
-        assert_eq!(parse_gateway_ip("0101A8C0").as_deref(), Some("192.168.1.1"));
-        assert_eq!(parse_gateway_ip("00000000"), None);
-        assert_eq!(parse_gateway_ip("ZZZZZZZZ"), None);
-        // 8-byte UTF-8 string must not panic on byte slicing.
-        assert_eq!(parse_gateway_ip("ああaa"), None);
+    fn test_calculate_net_diag_rejects_malformed_loss_and_non_finite_rtt() {
+        let stdout = "malformed % packet loss\nrtt min/avg/max/mdev = NaN/inf/-1.0/0.5 ms";
+        let data =
+            calculate_net_diag("eth0".to_string(), "192.168.1.1".to_string(), stdout).unwrap();
+        assert_eq!(data.raw["packet_loss"], "100%");
+        assert!(data.raw["rtt_ms"]["min"].is_null());
+        assert!(data.raw["rtt_ms"]["avg"].is_null());
+        assert!(data.raw["rtt_ms"]["max"].is_null());
+        assert_eq!(data.raw["rtt_ms"]["mdev"], 0.5);
     }
 }
