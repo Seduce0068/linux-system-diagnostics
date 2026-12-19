@@ -25,7 +25,8 @@ fn calculate_uptime_load(
     let uptime_secs: f64 = uptime_raw
         .split_whitespace()
         .next()
-        .and_then(|s| s.parse().ok())
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
         .ok_or_else(|| DiagnosticError::Parse("Failed to parse /proc/uptime".into()))?;
 
     let loads: Vec<&str> = loadavg_raw.split_whitespace().collect();
@@ -35,15 +36,15 @@ fn calculate_uptime_load(
         ));
     }
 
-    let load_1: f64 = loads[0]
-        .parse()
-        .map_err(|_| DiagnosticError::Parse("Failed to parse load_1".into()))?;
-    let load_5: f64 = loads[1]
-        .parse()
-        .map_err(|_| DiagnosticError::Parse("Failed to parse load_5".into()))?;
-    let load_15: f64 = loads[2]
-        .parse()
-        .map_err(|_| DiagnosticError::Parse("Failed to parse load_15".into()))?;
+    let parse_load = |raw: &str, label: &str| -> Result<f64, DiagnosticError> {
+        raw.parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .ok_or_else(|| DiagnosticError::Parse(format!("Failed to parse {label}")))
+    };
+    let load_1 = parse_load(loads[0], "load_1")?;
+    let load_5 = parse_load(loads[1], "load_5")?;
+    let load_15 = parse_load(loads[2], "load_15")?;
 
     let cpu_cores = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -93,5 +94,13 @@ mod tests {
     fn test_calculate_uptime_load_invalid_format() {
         let result = calculate_uptime_load("abc", "0.1 0.2");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_calculate_uptime_load_rejects_non_finite_and_negative() {
+        assert!(calculate_uptime_load("NaN 0.0", "0.1 0.2 0.3").is_err());
+        assert!(calculate_uptime_load("-5.0 0.0", "0.1 0.2 0.3").is_err());
+        assert!(calculate_uptime_load("100.0 200.0", "inf 0.2 0.3").is_err());
+        assert!(calculate_uptime_load("100.0 200.0", "0.1 -0.2 0.3").is_err());
     }
 }

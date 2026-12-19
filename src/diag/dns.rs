@@ -1,4 +1,8 @@
-use crate::diag::{error::DiagnosticError, Diagnostic, DiagnosticData};
+use crate::diag::{
+    error::DiagnosticError,
+    sys_interface::{RealSystem, SystemInterface},
+    Diagnostic, DiagnosticData,
+};
 use serde_json::json;
 
 pub struct DnsLatencyDiagnostic;
@@ -27,19 +31,27 @@ impl Diagnostic for DnsLatencyDiagnostic {
             };
         }
 
-        let mut dns_servers = Vec::new();
-        if let Ok(resolv) = std::fs::read_to_string("/etc/resolv.conf") {
-            for line in resolv.lines() {
-                if line.starts_with("nameserver") {
-                    if let Some(ns) = line.split_whitespace().nth(1) {
-                        dns_servers.push(ns.to_string());
-                    }
-                }
-            }
-        }
+        let dns_servers = RealSystem
+            .read_to_string("/etc/resolv.conf")
+            .map(|resolv| parse_resolv_conf(&resolv))
+            .unwrap_or_default();
 
         calculate_dns_diag(dns_servers, latencies)
     }
+}
+
+fn parse_resolv_conf(content: &str) -> Vec<String> {
+    let mut dns_servers = Vec::new();
+    for line in content.lines() {
+        let uncommented = line.split(['#', ';']).next().unwrap_or("");
+        let mut parts = uncommented.split_whitespace();
+        if parts.next() == Some("nameserver") {
+            if let Some(ns) = parts.next() {
+                dns_servers.push(ns.to_string());
+            }
+        }
+    }
+    dns_servers
 }
 
 fn calculate_dns_diag(
@@ -113,5 +125,15 @@ mod tests {
         let latencies = HashMap::new();
         let result = calculate_dns_diag(vec![], latencies);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_parse_resolv_conf_handles_comments_indent_and_prefix() {
+        let sample = "# nameserver 9.9.9.9
+  nameserver 1.1.1.1 # cloudflare
+nameserver_bad 2.2.2.2
+nameserver 8.8.8.8;google
+";
+        assert_eq!(parse_resolv_conf(sample), vec!["1.1.1.1", "8.8.8.8"]);
     }
 }
