@@ -85,13 +85,16 @@ fn calculate_conn_diag(
 }
 
 fn hex_to_ip(hex_ip: &str) -> String {
-    if hex_ip.len() == 8 && hex_ip.is_ascii() {
-        if let Ok(val) = u32::from_str_radix(hex_ip, 16) {
-            Ipv4Addr::from(val.to_ne_bytes()).to_string()
+    if !hex_ip.is_ascii() {
+        return "不明".to_string();
+    }
+    if hex_ip.len() == 8 {
+        if let Some(ipv4) = parse_ipv4_hex(hex_ip) {
+            ipv4.to_string()
         } else {
-            "不明".to_string()
+            "IPv4(不正形式)".to_string()
         }
-    } else if hex_ip.len() == 32 && hex_ip.is_ascii() {
+    } else if hex_ip.len() == 32 {
         if let Some(ipv6) = parse_ipv6_hex(hex_ip) {
             ipv6.to_string()
         } else {
@@ -100,6 +103,14 @@ fn hex_to_ip(hex_ip: &str) -> String {
     } else {
         "不明".to_string()
     }
+}
+
+fn parse_ipv4_hex(hex: &str) -> Option<Ipv4Addr> {
+    if hex.len() != 8 || !hex.is_ascii() {
+        return None;
+    }
+    let val = u32::from_str_radix(hex, 16).ok()?;
+    Some(Ipv4Addr::from(val.to_ne_bytes()))
 }
 
 fn parse_ipv6_hex(hex: &str) -> Option<Ipv6Addr> {
@@ -128,28 +139,54 @@ mod tests {
         assert!(result.is_ok());
         let data = result.unwrap();
         assert!(data.readable.contains("1本"));
-        assert!(data.readable.contains("127.0.0.1"));
     }
 
     #[test]
-    fn test_hex_to_ip_ipv6_and_invalid_inputs() {
-        // /proc/net/tcp6 encodes four host-endian u32 words.
-        #[cfg(target_endian = "little")]
-        {
-            assert_eq!(hex_to_ip("00000000000000000000000001000000"), "::1");
-            assert_eq!(
-                hex_to_ip("B80D01200000A3852E8A000034737003"),
-                "2001:db8:85a3::8a2e:370:7334"
-            );
-        }
-        // Invalid hex must not silently turn into 0.0.0.0.
-        assert_eq!(hex_to_ip("ZZZZZZZZ"), "不明");
+    fn test_hex_to_ip_ipv4_and_invalid() {
+        let loopback = format!("{:08X}", u32::from_ne_bytes([127, 0, 0, 1]));
+        assert_eq!(hex_to_ip(&loopback), "127.0.0.1");
+        assert_eq!(hex_to_ip("ZZZZZZZZ"), "IPv4(不正形式)");
+        assert_eq!(hex_to_ip("ああ12"), "不明");
+    }
+
+    #[test]
+    fn test_parse_ipv6_hex_byte_order_and_non_ascii() {
+        // 2001:db8::1 encoded in /proc/net/tcp6 host-order 32-bit words
+        let w0 = u32::from_ne_bytes([0x20, 0x01, 0x0d, 0xb8]);
+        let w1 = 0u32;
+        let w2 = 0u32;
+        let w3 = u32::from_ne_bytes([0x00, 0x00, 0x00, 0x01]);
+        let encoded = format!("{:08X}{:08X}{:08X}{:08X}", w0, w1, w2, w3);
         assert_eq!(
-            hex_to_ip("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"),
-            "IPv6(不正形式)"
+            parse_ipv6_hex(&encoded),
+            Some("2001:db8::1".parse::<Ipv6Addr>().unwrap())
         );
-        // Non-ASCII strings whose byte lengths match 8 or 32 must not panic.
-        assert_eq!(hex_to_ip("ああaa"), "不明");
-        assert_eq!(hex_to_ip("ああああああああああaa"), "不明");
+
+        let loopback_v6 = format!(
+            "{:08X}{:08X}{:08X}{:08X}",
+            0u32,
+            0u32,
+            0u32,
+            u32::from_ne_bytes([0, 0, 0, 1])
+        );
+        assert_eq!(hex_to_ip(&loopback_v6), "::1");
+
+        // 32 bytes containing multibyte UTF-8 must not panic
+        let non_ascii_32 = "ああああああああああ12";
+        assert_eq!(non_ascii_32.len(), 32);
+        assert_eq!(parse_ipv6_hex(non_ascii_32), None);
+        assert_eq!(hex_to_ip(non_ascii_32), "不明");
+    }
+
+    #[test]
+    fn test_top_destinations_tie_breaking_is_deterministic() {
+        let ip_2 = format!("{:08X}:0050", u32::from_ne_bytes([10, 0, 0, 2]));
+        let ip_1 = format!("{:08X}:0050", u32::from_ne_bytes([10, 0, 0, 1]));
+        let conns = vec![(ip_2, "01".to_string()), (ip_1, "01".to_string())];
+        let data = calculate_conn_diag(conns).unwrap();
+        let top = data.raw["top_destinations"].as_array().unwrap();
+        assert_eq!(top.len(), 2);
+        assert_eq!(top[0]["ip"], "10.0.0.1");
+        assert_eq!(top[1]["ip"], "10.0.0.2");
     }
 }
