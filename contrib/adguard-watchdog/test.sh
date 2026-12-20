@@ -4,7 +4,9 @@
 set -euo pipefail
 
 src_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source-path=SCRIPTDIR
 # shellcheck source=adguard-watchdog.sh
+# shellcheck disable=SC1091
 source "$src_dir/adguard-watchdog.sh"
 
 fail() {
@@ -16,14 +18,20 @@ pass() {
     printf 'ok: %s\n' "$*"
 }
 
+# shellcheck disable=SC2034
 ALLOW_NONROOT=1
+# shellcheck disable=SC2034
 VERBOSE=0
+# shellcheck disable=SC2034
 DRY_RUN=0
+# shellcheck disable=SC2034
 SERVICE=adguard-cli
+# shellcheck disable=SC2034
 CHAIN=AGCLI
 QUEUE_THRESHOLD_PCT=75
 CLOSE_WAIT_THRESHOLD=100
 
+# shellcheck disable=SC2329
 iptables() {
     printf '%s\n' \
         '-A AGCLI -p tcp -m multiport --dports 80:5221 -j REDIRECT --to-ports 34349' \
@@ -45,6 +53,7 @@ if violates 0 128 99; then
 fi
 pass "violates"
 
+# shellcheck disable=SC2329
 ss() {
     case "$*" in
         *"state close-wait"*)
@@ -60,6 +69,7 @@ ss() {
 [[ $(queue_sample 34349) == "129 128 1" ]] || fail "queue_sample"
 pass "queue_sample"
 
+# shellcheck disable=SC2329
 ss() {
     case "$*" in
         *"state close-wait"*) return 0 ;;
@@ -76,6 +86,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 restarts="$tmp/restarts"
 
+# shellcheck disable=SC2034
 STATE_DIR=$tmp
 CONFIRM_DELAY=0
 POST_RESTART_DELAY=0
@@ -92,6 +103,7 @@ systemctl() {
     esac
 }
 
+# shellcheck disable=SC2329
 iptables() {
     printf '%s\n' \
         '-A AGCLI -p tcp -m multiport --dports 80:5221 -j REDIRECT --to-ports 34349'
@@ -105,6 +117,7 @@ date() {
     fi
 }
 
+# shellcheck disable=SC2329
 ss() {
     case "$*" in
         *"state close-wait"*)
@@ -124,6 +137,7 @@ rm -f "$restarts"
 pass "main restart"
 
 rm -f "$restarts"
+# shellcheck disable=SC2329
 ss() {
     case "$*" in
         *"state close-wait"*) return 0 ;;
@@ -136,6 +150,7 @@ pass "main healthy"
 
 rm -f "$restarts"
 printf '1000\n' >"$tmp/adguard-watchdog.last-restart"
+# shellcheck disable=SC2329
 ss() {
     case "$*" in
         *"state close-wait"*)
@@ -154,6 +169,7 @@ pass "main cooldown"
 
 rm -f "$restarts"
 printf '0\n' >"$tmp/sample_count"
+# shellcheck disable=SC2329
 ss() {
     case "$*" in
         *"state close-wait"*) return 0 ;;
@@ -186,7 +202,9 @@ pass "validate_config rejects invalid boolean values"
     QUEUE_THRESHOLD_PCT=08
     CLOSE_WAIT_THRESHOLD=09
     COOLDOWN_SECONDS=08
+    # shellcheck disable=SC2034
     CONFIRM_DELAY=08
+    # shellcheck disable=SC2034
     POST_RESTART_DELAY=09
     validate_config
     [[ $QUEUE_THRESHOLD_PCT == 8 && $CLOSE_WAIT_THRESHOLD == 9 && $COOLDOWN_SECONDS == 8 ]]
@@ -208,6 +226,7 @@ pass "validate_config rejects leading-dash SERVICE/CHAIN"
 rm -f "$tmp/stamp-link" "$tmp/target"
 ln -s "$tmp/target" "$tmp/stamp-link"
 set +e
+# shellcheck disable=SC2034
 out=$( ( STAMP_FILE="$tmp/stamp-link"; restart_service ) 2>&1 )
 code=$?
 set -e
