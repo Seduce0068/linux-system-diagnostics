@@ -1,4 +1,4 @@
-# ネットワーク不通時の切り分け手順（<router> / <lan-iface>）
+# ネットワーク不通時の切り分け手順（<router> / `<lan-iface>`）
 
 対象: 本 PC（Kubuntu）からのみインターネット接続が失われる事象。
 他機器（スマートフォン等）は同時に通信できている前提とする。
@@ -14,7 +14,7 @@
 
 | ID | 内容 | 復旧させる層 |
 | --- | --- | --- |
-| H1 | PC 側 NIC（<vendor-driver>）の内部ハング | PC 側でリンク再交渉 |
+| H1 | PC 側 NIC（`<vendor-driver>`）の内部ハング | PC 側でリンク再交渉 |
 | H2 | <router> のハング（LAN ポート停止を含む） | ルーターの電源再投入 |
 | H3 | AdGuard CLI の透過プロキシ故障 | プロキシの停止または再起動 |
 
@@ -359,7 +359,7 @@ DHCP 失敗という同じ経過を示す。同時刻に NIC のエラー、PCIe
    - PC は 1G なので、2.5G ポートなら 1G ポートへ切替える。
    - CAT5e 以上の既知の良品ケーブルに交換する。
    - ハブを介さず直結する（回線事業者によってはハブ経由を保証しない）。
-3. PC 側 NIC（<vendor-driver>）
+3. PC 側 NIC（`<vendor-driver>`）
    - 次回のリンク断時に `ip link set <lan-iface> down` / `up` を試す。
    - 復旧すれば H1。`<vendor-driver>-dkms` を外して `<in-tree-driver>` を試す。
 4. ルーター本体の故障

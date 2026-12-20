@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+ZERO_OID="0000000000000000000000000000000000000000"
+
+resolve_default_base() {
+  local ref
+  for ref in refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master; do
+    if git rev-parse --verify --quiet "$ref" >/dev/null 2>&1; then
+      printf '%s\n' "$ref"
+      return 0
+    fi
+  done
+  return 1
+}
+
+collect_range() {
+  local base="$1"
+  local head="$2"
+  git -c core.quotepath=false diff -z --name-only --diff-filter=ACMR "${base}..${head}"
+}
+
+raw_list="$(mktemp)"
+trap 'rm -f "$raw_list"' EXIT
+
+if [ ! -t 0 ]; then
+  while read -r _local_ref local_oid _remote_ref remote_oid; do
+    [ -n "${local_oid:-}" ] || continue
+    if [ "$local_oid" = "$ZERO_OID" ]; then
+      continue
+    fi
+    if [ "$remote_oid" = "$ZERO_OID" ]; then
+      if base_ref="$(resolve_default_base)"; then
+        merge_base="$(git merge-base "$base_ref" "$local_oid" 2>/dev/null || true)"
+        if [ -n "$merge_base" ]; then
+          collect_range "$merge_base" "$local_oid" >>"$raw_list"
+        fi
+      fi
+    else
+      collect_range "$remote_oid" "$local_oid" >>"$raw_list"
+    fi
+  done
+else
+  if base_ref="$(resolve_default_base)"; then
+    merge_base="$(git merge-base "$base_ref" HEAD 2>/dev/null || true)"
+    if [ -n "$merge_base" ]; then
+      collect_range "$merge_base" HEAD >>"$raw_list"
+    fi
+  fi
+fi
+
+md_files=()
+py_files=()
+sh_files=()
+web_files=()
+declare -A seen=()
+
+while IFS= read -r -d '' f; do
+  [ -n "$f" ] || continue
+  if [ -n "${seen[$f]+x}" ]; then
+    continue
+  fi
+  seen["$f"]=1
+  case "$f" in
+    vendor/*|node_modules/*|dist/*|target/*|*/vendor/*|*/node_modules/*|*/dist/*|*/target/*)
+      continue
+      ;;
+  esac
+  [ -f "$f" ] || continue
+  case "$f" in
+    *.md) md_files+=("$f") ;;
+    *.py) py_files+=("$f") ;;
+    *.sh|.githooks/*) sh_files+=("$f") ;;
+    *.js|*.mjs|*.cjs|*.jsx|*.ts|*.mts|*.cts|*.tsx|*.css) web_files+=("$f") ;;
+    *)
+      if head -c 64 "$f" 2>/dev/null | grep -qE '^#!.*\b(ba|da|a|k|z)?sh\b'; then
+        sh_files+=("$f")
+      fi
+      ;;
+  esac
+done <"$raw_list"
+
+find_uvx() {
+  if command -v uvx >/dev/null 2>&1; then
+    command -v uvx
+  elif [ -n "${HOME:-}" ] && [ -x "${HOME}/.local/bin/uvx" ]; then
+    printf '%s\n' "${HOME}/.local/bin/uvx"
+  else
+    return 1
+  fi
+}
+
+find_bunx() {
+  if command -v bunx >/dev/null 2>&1; then
+    command -v bunx
+  elif [ -n "${HOME:-}" ] && [ -x "${HOME}/.local/bin/bunx" ]; then
+    printf '%s\n' "${HOME}/.local/bin/bunx"
+  else
+    return 1
+  fi
+}
+
+if [ "${#md_files[@]}" -gt 0 ]; then
+  rumdl_args=()
+  if [ ! -f .rumdl.toml ] && [ ! -f rumdl.toml ] && \
+     [ ! -f .markdownlint.json ] && [ ! -f .markdownlint.jsonc ] && \
+     [ ! -f .markdownlint.yaml ] && [ ! -f .markdownlint.yml ]; then
+    rumdl_args=(--disable "MD013,MD024")
+  fi
+  if command -v rumdl >/dev/null 2>&1; then
+    rumdl check "${rumdl_args[@]}" -- "${md_files[@]}"
+  elif uvx_bin="$(find_uvx)"; then
+    "$uvx_bin" --offline rumdl check "${rumdl_args[@]}" -- "${md_files[@]}"
+  else
+    echo "[pre-push] warning: rumdl not found; skipping" >&2
+  fi
+fi
+
+if [ "${#py_files[@]}" -gt 0 ]; then
+  if command -v ruff >/dev/null 2>&1; then
+    ruff check -- "${py_files[@]}"
+  elif uvx_bin="$(find_uvx)"; then
+    "$uvx_bin" --offline ruff check -- "${py_files[@]}"
+  else
+    echo "[pre-push] warning: ruff not found; skipping" >&2
+  fi
+fi
+
+if [ "${#sh_files[@]}" -gt 0 ]; then
+  for sf in "${sh_files[@]}"; do
+    bash -n "$sf"
+  done
+  if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck -- "${sh_files[@]}"
+  else
+    echo "[pre-push] warning: shellcheck not found; skipping" >&2
+  fi
+fi
+
+if [ "${#web_files[@]}" -gt 0 ]; then
+  if command -v biome >/dev/null 2>&1; then
+    biome lint -- "${web_files[@]}"
+  elif bunx_bin="$(find_bunx)"; then
+    "$bunx_bin" --no-install @biomejs/biome lint -- "${web_files[@]}"
+  else
+    echo "[pre-push] warning: biome not found; skipping" >&2
+  fi
+fi
