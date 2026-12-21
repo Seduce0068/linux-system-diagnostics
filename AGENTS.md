@@ -40,5 +40,6 @@ cargo test --locked
 `contrib/adguard-watchdog/` を変更した場合は、あわせて以下を実行する:
 
 ```bash
-bash contrib/adguard-watchdog/test.sh
+rust-script contrib/adguard-watchdog/test.rs
+# 互換用（旧シェル版）: bash contrib/adguard-watchdog/test.sh
 ```
