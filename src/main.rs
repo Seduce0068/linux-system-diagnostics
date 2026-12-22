@@ -112,6 +112,48 @@ fn create_unique_tmp(target: &std::path::Path) -> Result<(PathBuf, fs::File)> {
     .into())
 }
 
+/// compare で無視する揮発キー。
+///
+/// 同一環境・同一設定でも実行のたびに値が変わる測定値・実況値だけを列挙する。
+/// ここに無いキーは従来どおり drift 判定と diff 表示の対象になる。
+const VOLATILE_KEYS: &[&str] = &[
+    // src/diag/system.rs: /proc/uptime と /proc/loadavg の瞬間値。
+    "uptime_seconds",
+    "load_avg",
+    // src/diag/cpu.rs: scaling_cur_freq は DVFS で常に変動する。
+    "frequency_ghz",
+    // src/diag/dns.rs: 名前解決にかかった実測時間。
+    "latency_ms",
+    // src/diag/conn.rs: ESTABLISHED ソケットの実況から算出される。
+    "established_count",
+    "top_destinations",
+    // src/diag/net.rs: ping の実測結果（ロス率・RTT）。
+    "packet_loss",
+    "rtt_ms",
+    // src/diag/user.rs: 現在のログインセッション数と直近の SSH 認証失敗数。
+    "active_users",
+    "ssh_auth_failures",
+];
+
+fn normalize_for_compare(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut normalized = serde_json::Map::new();
+            for (key, child) in map {
+                if VOLATILE_KEYS.contains(&key.as_str()) {
+                    continue;
+                }
+                normalized.insert(key.clone(), normalize_for_compare(child));
+            }
+            serde_json::Value::Object(normalized)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(normalize_for_compare).collect())
+        }
+        other => other.clone(),
+    }
+}
+
 fn collect_diff_lines(
     val1: &serde_json::Value,
     val2: &serde_json::Value,
@@ -222,9 +264,14 @@ fn main() -> Result<()> {
             }
 
             let current_json = serde_json::Value::Object(current);
-            if current_json != baseline_json {
+            let baseline_normalized = normalize_for_compare(&baseline_json);
+            let current_normalized = normalize_for_compare(&current_json);
+            if !VOLATILE_KEYS.is_empty() {
+                eprintln!("除外した揮発キー: {}", VOLATILE_KEYS.join(", "));
+            }
+            if baseline_normalized != current_normalized {
                 println!("Drift detected!");
-                print_diff(&baseline_json, &current_json, "".to_string());
+                print_diff(&baseline_normalized, &current_normalized, "".to_string());
                 std::process::exit(1);
             }
             if any_failed {
@@ -255,7 +302,7 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_interval;
+    use super::{normalize_for_compare, parse_interval};
 
     #[test]
     fn parse_interval_rejects_zero_and_non_numeric() {
@@ -278,6 +325,140 @@ mod tests {
                 "Added: b".to_string(),
                 "Changed: z (1 -> 9)".to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn normalize_for_compare_ignores_nested_volatile_values() {
+        let baseline = serde_json::json!({
+            "system_uptime_load": {
+                "uptime_seconds": 100.0,
+                "load_avg": {"1min": 0.1, "5min": 0.2, "15min": 0.3},
+                "cpu_cores": 12
+            },
+            "cpu_frequency": {
+                "cores": 12,
+                "frequency_ghz": {"avg": 3.9, "min": 3.8, "max": 4.0}
+            },
+            "local_gateway_ping": {
+                "gateway": "192.0.2.1",
+                "packet_loss": "0%",
+                "rtt_ms": {"avg": 1.0, "min": 0.5, "max": 1.5, "mdev": 0.2}
+            }
+        });
+        let current = serde_json::json!({
+            "system_uptime_load": {
+                "uptime_seconds": 200.0,
+                "load_avg": {"1min": 9.9, "5min": 8.8, "15min": 7.7},
+                "cpu_cores": 12
+            },
+            "cpu_frequency": {
+                "cores": 12,
+                "frequency_ghz": {"avg": 1.0, "min": 0.9, "max": 1.1}
+            },
+            "local_gateway_ping": {
+                "gateway": "192.0.2.1",
+                "packet_loss": "33%",
+                "rtt_ms": {"avg": 9.0, "min": 8.0, "max": 10.0, "mdev": 1.0}
+            }
+        });
+
+        let normalized_baseline = normalize_for_compare(&baseline);
+        assert_eq!(normalized_baseline, normalize_for_compare(&current));
+        assert!(normalized_baseline["system_uptime_load"]
+            .get("uptime_seconds")
+            .is_none());
+    }
+
+    #[test]
+    fn normalize_for_compare_keeps_stable_differences() {
+        let baseline = serde_json::json!({
+            "system_uptime_load": {"uptime_seconds": 100.0, "cpu_cores": 12},
+            "lan_driver": {"blacklist_r8169_active": false}
+        });
+        let current = serde_json::json!({
+            "system_uptime_load": {"uptime_seconds": 200.0, "cpu_cores": 8},
+            "lan_driver": {"blacklist_r8169_active": true}
+        });
+
+        assert_ne!(
+            normalize_for_compare(&baseline),
+            normalize_for_compare(&current)
+        );
+    }
+
+    #[test]
+    fn normalize_for_compare_removes_volatile_keys_inside_arrays() {
+        let baseline = serde_json::json!({
+            "dns_latency": {
+                "dns_servers": ["127.0.0.53"],
+                "latencies": [
+                    {"domain": "cloudflare.com", "latency_ms": 46.3},
+                    {"domain": "google.com", "latency_ms": 110.6}
+                ]
+            },
+            "active_connections": {
+                "established_count": 172,
+                "top_destinations": [{"ip": "127.0.0.1", "count": 94}]
+            }
+        });
+        let current = serde_json::json!({
+            "dns_latency": {
+                "dns_servers": ["127.0.0.53"],
+                "latencies": [
+                    {"domain": "cloudflare.com", "latency_ms": 5.1},
+                    {"domain": "google.com", "latency_ms": 9.9}
+                ]
+            },
+            "active_connections": {
+                "established_count": 3,
+                "top_destinations": [{"ip": "192.0.2.10", "count": 1}]
+            }
+        });
+
+        let normalized = normalize_for_compare(&baseline);
+        assert_eq!(normalized, normalize_for_compare(&current));
+        assert_eq!(
+            normalized["dns_latency"]["latencies"][0]["domain"],
+            "cloudflare.com"
+        );
+        assert!(normalized["dns_latency"]["latencies"][0]
+            .get("latency_ms")
+            .is_none());
+    }
+
+    #[test]
+    fn normalize_for_compare_then_diff_reports_only_stable_changes() {
+        let baseline = serde_json::json!({
+            "system_uptime_load": {
+                "uptime_seconds": 100.0,
+                "load_avg": {"1min": 0.1},
+                "cpu_cores": 12
+            },
+            "local_gateway_ping": {"packet_loss": "0%", "rtt_ms": {"avg": 1.0}}
+        });
+        let current = serde_json::json!({
+            "system_uptime_load": {
+                "uptime_seconds": 200.0,
+                "load_avg": {"1min": 9.9},
+                "cpu_cores": 8
+            },
+            "local_gateway_ping": {"packet_loss": "33%", "rtt_ms": {"avg": 9.0}}
+        });
+        let normalized_baseline = normalize_for_compare(&baseline);
+        let normalized_current = normalize_for_compare(&current);
+        assert_ne!(normalized_baseline, normalized_current);
+
+        let mut lines = Vec::new();
+        super::collect_diff_lines(
+            &normalized_baseline,
+            &normalized_current,
+            String::new(),
+            &mut lines,
+        );
+        assert_eq!(
+            lines,
+            vec!["Changed: system_uptime_load.cpu_cores (12 -> 8)".to_string()]
         );
     }
 
