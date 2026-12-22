@@ -406,7 +406,10 @@ struct EventRecord<'a> {
     duration_ms: u64,
 }
 
-/// 出力先の親ディレクトリを権限 0700 (Unix) で用意する。
+/// 出力先の親ディレクトリを用意する。
+///
+/// 新規に作成するディレクトリだけを 0700 (Unix) にする。既存ディレクトリの
+/// 権限は変更しない（`--out /tmp/net-watch.jsonl` で `/tmp` を壊さないため）。
 fn ensure_private_parent(path: &Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         if parent.as_os_str().is_empty() {
@@ -414,9 +417,15 @@ fn ensure_private_parent(path: &Path) -> std::io::Result<()> {
         }
         #[cfg(unix)]
         {
-            fs::create_dir_all(parent)?;
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            use std::os::unix::fs::DirBuilderExt;
+            if parent.is_dir() {
+                warn_if_group_or_world_writable(parent);
+            } else {
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)?;
+            }
             Ok(())
         }
         #[cfg(not(unix))]
@@ -425,6 +434,23 @@ fn ensure_private_parent(path: &Path) -> std::io::Result<()> {
         }
     } else {
         Ok(())
+    }
+}
+
+/// 既存の出力先ディレクトリが group/other から書き込み可能なら 1 行警告する。
+#[cfg(unix)]
+fn warn_if_group_or_world_writable(parent: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = fs::metadata(parent) else {
+        return;
+    };
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o022 != 0 {
+        eprintln!(
+            "warning: output directory {} is writable by group or others (mode {:03o})",
+            parent.display(),
+            mode
+        );
     }
 }
 
@@ -1433,5 +1459,45 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), "keep\n");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ensure_private_parent_keeps_existing_dir_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "system-diag-existing-parent-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        ensure_private_parent(&dir.join("net-watch.jsonl")).unwrap();
+
+        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ensure_private_parent_creates_nested_dir_with_0700() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base =
+            std::env::temp_dir().join(format!("system-diag-new-parent-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let nested = base.join("a").join("b");
+        ensure_private_parent(&nested.join("net-watch.jsonl")).unwrap();
+
+        let mode = fs::metadata(&nested).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
