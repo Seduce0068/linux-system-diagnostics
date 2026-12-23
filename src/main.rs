@@ -25,7 +25,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    Run,
+    Run {
+        /// 一部の診断が失敗しても終了コード 0 を返す
+        #[arg(long)]
+        allow_partial: bool,
+    },
     Save {
         path: PathBuf,
     },
@@ -197,16 +201,35 @@ fn print_diff(val1: &serde_json::Value, val2: &serde_json::Value, path: String) 
     }
 }
 
+/// `run` サブコマンドの終了コードを返す。診断が 1 つでも失敗した場合は 1
+/// （`allow_partial` が true なら 0）。失敗しても残りの診断は実行する。
+fn run_diagnostics(diagnostics: &[Box<dyn diag::Diagnostic>], allow_partial: bool) -> i32 {
+    let mut any_failed = false;
+    for d in diagnostics {
+        match d.run() {
+            Ok(data) => println!("{}", data.readable),
+            Err(e) => {
+                any_failed = true;
+                eprintln!("⚠️ 警告: 診断 '{}' が失敗しました: {}", d.id(), e);
+            }
+        }
+    }
+    if any_failed && !allow_partial {
+        eprintln!("error: 一部の診断に失敗しました（--allow-partial で成功扱いにできます）");
+        1
+    } else {
+        0
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Run => {
-            for d in diag::get_all_diagnostics() {
-                match d.run() {
-                    Ok(data) => println!("{}", data.readable),
-                    Err(e) => eprintln!("診断失敗: {}", e),
-                }
+        Commands::Run { allow_partial } => {
+            let code = run_diagnostics(&diag::get_all_diagnostics(), allow_partial);
+            if code != 0 {
+                std::process::exit(code);
             }
         }
         Commands::Save { path } => {
@@ -302,7 +325,54 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_for_compare, parse_interval};
+    use super::{normalize_for_compare, parse_interval, run_diagnostics};
+    use system_diag_tool::diag::error::DiagnosticError;
+    use system_diag_tool::diag::{Diagnostic, DiagnosticData};
+
+    struct FakeDiagnostic {
+        id: &'static str,
+        fail: bool,
+        runs: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl FakeDiagnostic {
+        fn new(id: &'static str, fail: bool) -> Self {
+            Self {
+                id,
+                fail,
+                runs: std::rc::Rc::new(std::cell::Cell::new(0)),
+            }
+        }
+    }
+
+    impl Diagnostic for FakeDiagnostic {
+        fn id(&self) -> &str {
+            self.id
+        }
+
+        fn run(&self) -> Result<DiagnosticData, DiagnosticError> {
+            self.runs.set(self.runs.get() + 1);
+            if self.fail {
+                Err(DiagnosticError::DiagnosticFailed(
+                    "injected failure".to_string(),
+                ))
+            } else {
+                Ok(DiagnosticData {
+                    raw: serde_json::json!({"ok": true}),
+                    readable: "ok".to_string(),
+                })
+            }
+        }
+    }
+
+    fn fake_diagnostics(failures: &[bool]) -> Vec<Box<dyn Diagnostic>> {
+        let mut diagnostics: Vec<Box<dyn Diagnostic>> = Vec::new();
+        for &fail in failures {
+            let id = if fail { "failing" } else { "passing" };
+            diagnostics.push(Box::new(FakeDiagnostic::new(id, fail)));
+        }
+        diagnostics
+    }
 
     #[test]
     fn parse_interval_rejects_zero_and_non_numeric() {
@@ -310,6 +380,37 @@ mod tests {
         assert!(parse_interval("x").is_err());
         assert_eq!(parse_interval("1").unwrap(), 1);
         assert_eq!(parse_interval("5").unwrap(), 5);
+    }
+
+    #[test]
+    fn run_diagnostics_returns_one_when_any_diagnostic_fails() {
+        assert_eq!(run_diagnostics(&fake_diagnostics(&[false, true]), false), 1);
+    }
+
+    #[test]
+    fn run_diagnostics_returns_zero_with_allow_partial_when_a_diagnostic_fails() {
+        assert_eq!(run_diagnostics(&fake_diagnostics(&[false, true]), true), 0);
+    }
+
+    #[test]
+    fn run_diagnostics_returns_zero_when_all_diagnostics_succeed() {
+        assert_eq!(
+            run_diagnostics(&fake_diagnostics(&[false, false]), false),
+            0
+        );
+    }
+
+    #[test]
+    fn run_diagnostics_keeps_running_after_a_failure() {
+        let failing = FakeDiagnostic::new("failing", true);
+        let failing_runs = failing.runs.clone();
+        let passing = FakeDiagnostic::new("passing", false);
+        let passing_runs = passing.runs.clone();
+        let diagnostics: Vec<Box<dyn Diagnostic>> = vec![Box::new(failing), Box::new(passing)];
+
+        assert_eq!(run_diagnostics(&diagnostics, false), 1);
+        assert_eq!(failing_runs.get(), 1);
+        assert_eq!(passing_runs.get(), 1);
     }
 
     #[test]
