@@ -4,6 +4,7 @@ use crate::diag::{
     Diagnostic, DiagnosticData,
 };
 use serde_json::json;
+use std::net::IpAddr;
 
 pub struct DnsLatencyDiagnostic;
 impl Diagnostic for DnsLatencyDiagnostic {
@@ -11,7 +12,6 @@ impl Diagnostic for DnsLatencyDiagnostic {
         "dns_latency"
     }
     fn run(&self) -> Result<DiagnosticData, DiagnosticError> {
-        use std::net::ToSocketAddrs;
         use std::time::Instant;
 
         let domains = vec!["google.com", "cloudflare.com", "yahoo.co.jp"];
@@ -19,16 +19,13 @@ impl Diagnostic for DnsLatencyDiagnostic {
 
         for domain in domains {
             let start = Instant::now();
-            let host_port = format!("{}:80", domain);
-            match host_port.to_socket_addrs() {
-                Ok(_) => {
-                    let ms = start.elapsed().as_secs_f64() * 1000.0;
-                    latencies.insert(domain.to_string(), Some(ms));
-                }
-                Err(_) => {
-                    latencies.insert(domain.to_string(), None);
-                }
+            let output = RealSystem.run_command("getent", &["ahosts", domain])?;
+            let latency = if parse_getent_ahosts(&output).is_some() {
+                Some(start.elapsed().as_secs_f64() * 1000.0)
+            } else {
+                None
             };
+            latencies.insert(domain.to_string(), latency);
         }
 
         let dns_servers = RealSystem
@@ -38,6 +35,15 @@ impl Diagnostic for DnsLatencyDiagnostic {
 
         calculate_dns_diag(dns_servers, latencies)
     }
+}
+
+/// `getent ahosts <domain>` の出力から最初に現れる IP アドレスを抽出する。
+fn parse_getent_ahosts(output: &str) -> Option<IpAddr> {
+    output.lines().find_map(|line| {
+        line.split_whitespace()
+            .next()
+            .and_then(|addr| addr.parse().ok())
+    })
 }
 
 fn parse_resolv_conf(content: &str) -> Vec<String> {
@@ -135,5 +141,37 @@ nameserver_bad 2.2.2.2
 nameserver 8.8.8.8;google
 ";
         assert_eq!(parse_resolv_conf(sample), vec!["1.1.1.1", "8.8.8.8"]);
+    }
+
+    #[test]
+    fn test_parse_getent_ahosts_extracts_first_ip() {
+        let sample = "142.250.207.46  STREAM google.com
+142.250.207.46  DGRAM
+142.250.207.46  RAW
+2404:6800:4004:80f::200e STREAM
+";
+        assert_eq!(
+            parse_getent_ahosts(sample),
+            Some("142.250.207.46".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn test_parse_getent_ahosts_empty_output() {
+        assert_eq!(parse_getent_ahosts(""), None);
+        assert_eq!(parse_getent_ahosts("\n\n"), None);
+    }
+
+    #[test]
+    fn test_parse_getent_ahosts_skips_invalid_lines() {
+        let sample = "not-an-ip STREAM example.com
+999.1.1.1 STREAM broken
+  STREAM
+127.0.0.1 STREAM localhost
+";
+        assert_eq!(
+            parse_getent_ahosts(sample),
+            Some("127.0.0.1".parse().unwrap())
+        );
     }
 }
