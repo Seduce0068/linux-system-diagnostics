@@ -455,14 +455,32 @@ fn warn_if_group_or_world_writable(parent: &Path) {
 }
 
 /// 0600 (Unix) で開くための OpenOptions 構築。
+///
+/// Unix では `O_NOFOLLOW` を付ける。パス検査 (`reject_symlink`) と open の
+/// 間に最終要素を symlink へ差し替えられても、open 自体が失敗する。
 fn private_open_options() -> OpenOptions {
     let mut opts = OpenOptions::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     opts
+}
+
+/// open 後のハンドルが通常ファイルであることを再確認する。
+///
+/// `O_NOFOLLOW` は最終要素の symlink しか防がないため、FIFO やデバイスへ
+/// 差し替えられた場合の多重防御として fstat の結果を検査する。
+fn open_private_checked(opts: &mut OpenOptions, path: &Path) -> std::io::Result<fs::File> {
+    let file = opts.open(path)?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to write to non-regular file: {}", path.display()),
+        ));
+    }
+    Ok(file)
 }
 
 fn reject_symlink(path: &Path) -> std::io::Result<()> {
@@ -493,10 +511,8 @@ fn write_event(cfg: &WatchConfig, record: &EventRecord<'_>) -> std::io::Result<(
         "evidence": record.evidence,
     });
 
-    let mut file = private_open_options()
-        .create(true)
-        .append(true)
-        .open(&cfg.out)?;
+    let mut file =
+        open_private_checked(private_open_options().create(true).append(true), &cfg.out)?;
     writeln!(file, "{}", serde_json::to_string(&payload)?)?;
     file.flush()
 }
@@ -539,11 +555,10 @@ fn write_heartbeat(
     let mut file = None;
     for attempt in 0u32..16 {
         let candidate = path.with_extension(format!("heartbeat.tmp.{}.{}.{}", pid, nanos, attempt));
-        match private_open_options()
-            .create_new(true)
-            .write(true)
-            .open(&candidate)
-        {
+        match open_private_checked(
+            private_open_options().create_new(true).write(true),
+            &candidate,
+        ) {
             Ok(f) => {
                 tmp = Some(candidate);
                 file = Some(f);
@@ -1432,6 +1447,34 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), "original\n");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_open_private_checked_rejects_symlink() {
+        let dir =
+            std::env::temp_dir().join(format!("system-diag-open-nofollow-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("real.txt");
+        fs::write(&target, "original\n").unwrap();
+        let link = dir.join("net-watch.jsonl");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let err = open_private_checked(private_open_options().create(true).append(true), &link)
+            .unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original\n");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_open_private_checked_rejects_non_regular_file() {
+        let err = open_private_checked(private_open_options().write(true), Path::new("/dev/null"))
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 
     #[cfg(unix)]

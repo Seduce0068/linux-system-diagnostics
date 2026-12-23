@@ -6,6 +6,7 @@ license = "AGPL-3.0-or-later"
 
 [dependencies]
 anyhow = "1.0"
+libc = "0.2"
 pnet = "0.35"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
