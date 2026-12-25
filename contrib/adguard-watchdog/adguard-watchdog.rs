@@ -132,7 +132,7 @@ fn parse_args(args: &[String], cfg: &mut Config) {
 }
 
 fn usage() {
-    eprintln!("Usage: adguard-watchdog.rs [--dry-run] [--verbose]");
+    eprintln!("Usage: adguard-watchdog [--dry-run] [--verbose]");
     eprintln!();
     eprintln!("  --dry-run  Log decisions but do not restart adguard-cli.");
     eprintln!("  --verbose  Log every queue sample, not only violations.");

@@ -27,15 +27,19 @@ AdGuard CLI v1.4.13 の透過プロキシが `CLOSE-WAIT` を解放せず、
 ## 導入
 
 ```bash
-sudo ./install.sh
+sudo env "PATH=$PATH" rust-script ./install.rs
 ```
 
-`install.sh` は次を配置する。
+`install.rs` は `adguard-watchdog.rs` を `rustc` でコンパイルし、
+次を配置する。
 
-- `/usr/local/sbin/adguard-watchdog.sh`
+- `/usr/local/sbin/adguard-watchdog`
 - `/etc/systemd/system/adguard-watchdog.service`
 - `/etc/systemd/system/adguard-watchdog.timer`
 - `/etc/default/adguard-watchdog`（既存なら保持）
+
+旧シェル版（`/usr/local/sbin/adguard-watchdog.sh`）が存在する場合は
+自動的に削除される。
 
 タイマーは起動 2 分後と、前回起動の 30 秒後に実行される。
 
@@ -43,7 +47,7 @@ sudo ./install.sh
 
 ```bash
 systemctl list-timers adguard-watchdog.timer
-sudo /usr/local/sbin/adguard-watchdog.sh --dry-run --verbose
+sudo /usr/local/sbin/adguard-watchdog --dry-run --verbose
 journalctl -u adguard-watchdog.service -f
 ```
 
@@ -68,7 +72,7 @@ journalctl -u adguard-watchdog.service -f
 ## アンインストール
 
 ```bash
-sudo ./uninstall.sh
+sudo env "PATH=$PATH" rust-script ./uninstall.rs
 ```
 
 `/etc/default/adguard-watchdog` は保持される。不要なら削除する。
@@ -89,8 +93,8 @@ sudo ./uninstall.sh
 ## テスト
 
 ```bash
-./test.sh
+rust-script ./test.rs
 ```
 
-ルート権限は不要。`iptables`、`ss`、`systemctl` を
-シェル関数で置き換えて、判定と再起動の分岐を検証する。
+ルート権限は不要。ポート抽出・閾値判定・キューサンプル解析・
+再起動判定フローをユニットテストとして検証する。

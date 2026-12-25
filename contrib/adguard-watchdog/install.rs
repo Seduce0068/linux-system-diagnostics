@@ -19,11 +19,20 @@ fn main() {
         std::process::exit(1);
     }
 
+    let rustc = env::var("RUSTC")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "rustc".to_string());
+
     for cmd in ["iptables", "ss", "systemctl", "flock"] {
         if !command_exists(cmd) {
             eprintln!("missing command: {}", cmd);
             std::process::exit(1);
         }
+    }
+    if !command_exists(&rustc) {
+        eprintln!("missing command: {} (set RUSTC or preserve PATH)", rustc);
+        std::process::exit(1);
     }
 
     let src = src_dir();
@@ -39,12 +48,24 @@ fn main() {
         std::process::exit(1);
     }
 
-    let pairs: [(&str, &str, u32); 3] = [
-        (
-            "adguard-watchdog.sh",
-            "/usr/local/sbin/adguard-watchdog.sh",
-            0o755,
-        ),
+    let watchdog_src = src.join("adguard-watchdog.rs");
+    let watchdog_dst = Path::new("/usr/local/sbin/adguard-watchdog");
+    if let Err(e) = install_binary(&watchdog_src, watchdog_dst, &rustc) {
+        eprintln!("failed to build/install {}: {}", watchdog_dst.display(), e);
+        std::process::exit(1);
+    }
+
+    let legacy_sh = Path::new("/usr/local/sbin/adguard-watchdog.sh");
+    if let Ok(meta) = fs::symlink_metadata(legacy_sh) {
+        if !meta.file_type().is_symlink() {
+            if let Err(e) = fs::remove_file(legacy_sh) {
+                eprintln!("failed to remove legacy {}: {}", legacy_sh.display(), e);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let pairs: [(&str, &str, u32); 2] = [
         (
             "adguard-watchdog.service",
             "/etc/systemd/system/adguard-watchdog.service",
@@ -104,6 +125,61 @@ fn main() {
     }
 
     println!("\ninstalled. logs: journalctl -u adguard-watchdog.service -f");
+}
+
+fn install_binary(src: &Path, dst: &Path, rustc: &str) -> io::Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(dst) {
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("refusing to overwrite symlink: {}", dst.display()),
+            ));
+        }
+    }
+
+    let parent = dst.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "destination has no parent dir")
+    })?;
+    let file_name = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid file name"))?;
+
+    let tmp_path = parent.join(format!(".{}.tmp.{}", file_name, std::process::id()));
+    match fs::symlink_metadata(&tmp_path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("temp path already exists: {}", tmp_path.display()),
+            ));
+        }
+        Err(e) => return Err(e),
+    }
+
+    let status = Command::new(rustc)
+        .args(["-O", "--edition", "2021", "--crate-type", "bin", "-o"])
+        .arg(&tmp_path)
+        .arg(src)
+        .status()?;
+    if !status.success() {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(io::Error::new(
+            io::ErrorKind::Other,
+            format!("rustc failed with status: {}", status),
+        ));
+    }
+
+    if let Err(e) = set_mode(&tmp_path, 0o755) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, dst) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 fn install_file(src: &Path, dst: &Path, mode: u32) -> io::Result<()> {
@@ -206,7 +282,7 @@ fn src_dir() -> PathBuf {
         }
     }
     for c in &candidates {
-        if c.join("adguard-watchdog.sh").is_file() {
+        if c.join("adguard-watchdog.rs").is_file() {
             return c.clone();
         }
     }
