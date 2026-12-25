@@ -3,7 +3,7 @@ Description=AdGuard CLI transparent proxy watchdog
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/adguard-watchdog.sh
+ExecStart=/usr/local/sbin/adguard-watchdog
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 EnvironmentFile=-/etc/default/adguard-watchdog
 Nice=10

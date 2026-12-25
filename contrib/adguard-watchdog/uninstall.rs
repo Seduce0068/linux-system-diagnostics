@@ -4,9 +4,10 @@
 use std::fs;
 use std::process::{Command, ExitCode};
 
-const FILES: [&str; 3] = [
+const FILES: [&str; 4] = [
     "/etc/systemd/system/adguard-watchdog.service",
     "/etc/systemd/system/adguard-watchdog.timer",
+    "/usr/local/sbin/adguard-watchdog",
     "/usr/local/sbin/adguard-watchdog.sh",
 ];
 

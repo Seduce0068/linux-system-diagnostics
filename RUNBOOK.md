@@ -179,7 +179,9 @@ AdGuard CLI v1.4.13 の透過プロキシは `CLOSE-WAIT` を解放せず、
   可能性が高い。ただし CLOSE_WAIT 漏れの修正は未確認。
 
 導入手順としきい値は `contrib/adguard-watchdog/README.md` を参照。
-未導入なら `sudo ./contrib/adguard-watchdog/install.sh` を実行する。
+未導入なら
+`sudo env "PATH=$PATH" rust-script ./contrib/adguard-watchdog/install.rs`
+を実行する。
 
 再起動でリダイレクト先ポートは変わる。watchdog は
 `iptables -t nat -S AGCLI` から現在のポートを取得する。
@@ -281,7 +283,7 @@ cp -a ~/.local/share/adguard-cli \
 # 更新（root が必要）
 sudo adguard-cli update
 # watchdog のタイムアウトを 150 秒へ反映
-sudo ./contrib/adguard-watchdog/install.sh
+sudo env "PATH=$PATH" rust-script ./contrib/adguard-watchdog/install.rs
 ```
 
 注意: `sudo adguard-cli update` は installer が `/opt/adguard-cli` の
@@ -491,8 +493,8 @@ TCP/UDP 7844 の接続が `adguard-cli` に中継されて送信キューが
   `ps -o pid,stat,cmd -C adguard_root_helper` を確認する。
   それでも `defunct` の場合は v1.5.0-rc.2 以降を検討する。
 - 導入済み watchdog unit は `TimeoutStartSec=60` のまま。
-  `sudo ./contrib/adguard-watchdog/install.sh` を再実行して
-  150 秒へ更新する。
+  `sudo env "PATH=$PATH" rust-script ./contrib/adguard-watchdog/install.rs`
+  を再実行して 150 秒へ更新する。
 
 ### 1 週間後の同型停止
 

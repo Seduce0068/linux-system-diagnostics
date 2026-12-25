@@ -41,5 +41,4 @@ cargo test --locked
 
 ```bash
 rust-script contrib/adguard-watchdog/test.rs
-# 互換用（旧シェル版）: bash contrib/adguard-watchdog/test.sh
 ```
