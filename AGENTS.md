@@ -27,7 +27,7 @@ Linux のシステム診断・ベースライン比較・ネットワーク監�
 - root 権限が必要な診断を、権限のない環境で成功したものとして扱わない。
 - ホスト固有の `baseline.json` や秘密情報を公開リポジトリへコミットしない（サンプルは `baseline.example.json` を使用する）。
 - `watch` モードの証跡ログ（`net-watch.jsonl`）は状態変化時のみ追記される。生存確認は同ディレクトリの `net-watch.heartbeat` の mtime で行い、常駐手順・切り分けは [RUNBOOK.md](RUNBOOK.md)、ログローテーション雛形は `contrib/systemd/system-diag-watch.logrotate.example` を参照する。
-- デフォルトブランチは `main`。CI は `main` ブランチ push / PR に対して `Seduce0068/workflows` の SHA 固定済み再利用可能ワークフロー（`rust-gates.yml` / `secret-gates.yml`）へ委譲する。
+- デフォルトブランチは `master`。CI は `master` ブランチ push / PR に対して `Seduce0068/workflows` の SHA 固定済み再利用可能ワークフロー（`rust-gates.yml` / `secret-gates.yml`）へ委譲する。
 
 ## 検証
 
